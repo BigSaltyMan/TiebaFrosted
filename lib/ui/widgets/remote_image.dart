@@ -146,16 +146,19 @@ class _FadeInImageFrameState extends State<_FadeInImageFrame>
   }
 }
 
-/// 贴吧内联表情图组件：统一走二级缓存，加载失败时优雅回退为 `#(表情名)` 文本。
+/// 贴吧内联表情图组件：优先使用本地打包的新版高清表情，未收录的 ID 回退二级缓存，
+/// 加载失败时优雅回退为 `#(表情名)` 文本。
 class TiebaEmoticonImage extends StatelessWidget {
   const TiebaEmoticonImage({
     super.key,
+    this.assetPath,
     required this.url,
     required this.size,
     required this.fallbackName,
     required this.fallbackStyle,
   });
 
+  final String? assetPath;
   final String url;
   final double size;
   final String fallbackName;
@@ -163,6 +166,18 @@ class TiebaEmoticonImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final localAsset = assetPath?.trim() ?? '';
+    if (localAsset.isNotEmpty) {
+      return Image.asset(
+        localAsset,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, _, _) => Text('#($fallbackName)', style: fallbackStyle),
+      );
+    }
     final normalized = normalizeTiebaImageUrl(url);
     if (normalized.isEmpty) {
       return Text('#($fallbackName)', style: fallbackStyle);
@@ -173,7 +188,7 @@ class TiebaEmoticonImage extends StatelessWidget {
       height: size,
       fit: BoxFit.contain,
       gaplessPlayback: true,
-      filterQuality: FilterQuality.low,
+      filterQuality: FilterQuality.medium,
       errorBuilder: (_, _, _) => Text('#($fallbackName)', style: fallbackStyle),
     );
   }

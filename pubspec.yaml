@@ -2,7 +2,7 @@ name: tieba_frosted
 description: "TiebaFrosted — 贴吧客户端，prism_ui 设计语言，Flutter 实现。"
 publish_to: 'none'
 
-version: 1.1.5+13
+version: 1.1.6+14
 
 environment:
   sdk: ^3.10.0
@@ -11,9 +11,9 @@ dependencies:
   flutter:
     sdk: flutter
   prism_ui:
-    path: D:/coding/repos/FlClash/plugins/prism_ui
+    path: plugins/prism_ui
   dynamic_color:
-    path: D:/coding/repos/FlClash/plugins/dynamic_color
+    path: plugins/dynamic_color
   dio: ^5.7.0
   provider: ^6.1.2
   shared_preferences: ^2.3.0
@@ -37,3 +37,5 @@ flutter:
   assets:
     # 设置 → 捐赠 里的赞赏码。
     - assets/donate/donate_qr.png
+    # 新版高清贴吧黄豆与移动端默认表情。
+    - assets/emoticons/

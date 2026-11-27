@@ -309,21 +309,31 @@ class _ReplyPageState extends State<ReplyPage> {
                       itemCount: TiebaEmoticons.all.length,
                       itemBuilder: (context, idx) {
                         final emo = TiebaEmoticons.all[idx];
+                        final assetPath = emo.assetPath;
                         return PressScale(
                           scale: 0.9,
                           child: FrostedTapSurface(
                             onPressed: () => _insertEmoji(emo),
                             radius: AppCorner.sm,
                             child: Center(
-                              child: RemoteImage(
-                                url: emo.imageUrl,
-                                width: 28,
-                                height: 28,
-                                cacheWidth: 160,
-                                fit: BoxFit.contain,
-                                transparentPlaceholder: true,
-                                fadeIn: false,
-                              ),
+                              child: assetPath != null
+                                  ? Image.asset(
+                                      assetPath,
+                                      width: 28,
+                                      height: 28,
+                                      fit: BoxFit.contain,
+                                      gaplessPlayback: true,
+                                      filterQuality: FilterQuality.medium,
+                                    )
+                                  : RemoteImage(
+                                      url: emo.imageUrl,
+                                      width: 28,
+                                      height: 28,
+                                      cacheWidth: 160,
+                                      fit: BoxFit.contain,
+                                      transparentPlaceholder: true,
+                                      fadeIn: false,
+                                    ),
                             ),
                           ),
                         );

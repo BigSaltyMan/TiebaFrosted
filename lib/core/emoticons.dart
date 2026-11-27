@@ -1,4 +1,4 @@
-/// 贴吧经典表情映射与远程图片 URL 解析（与 TiebaLite EmoticonManager 一致）。
+/// 贴吧新版黄豆表情映射、本地高清资源与远程回退 URL 解析。
 class TiebaEmoticon {
   const TiebaEmoticon({required this.id, required this.name});
 
@@ -6,6 +6,7 @@ class TiebaEmoticon {
   final String name;
 
   String get insertText => '#($name)';
+  String? get assetPath => TiebaEmoticons.assetPathForId(id);
   String get imageUrl => TiebaEmoticons.urlForId(id);
 }
 
@@ -41,7 +42,7 @@ abstract final class TiebaEmoticons {
     '乖': 'image_emoticon28',
     '睡觉': 'image_emoticon29',
     '惊哭': 'image_emoticon30',
-    '生气': 'image_emoticon31',
+    '生气': 'image_emoticon61',
     '惊讶': 'image_emoticon32',
     '喷': 'image_emoticon33',
     '爱心': 'image_emoticon34',
@@ -61,6 +62,17 @@ abstract final class TiebaEmoticons {
     '大拇指': 'image_emoticon48',
     '弱': 'image_emoticon49',
     'OK': 'image_emoticon50',
+    '小乖': 'image_emoticon66',
+    '捂嘴笑': 'image_emoticon67',
+    '你懂的': 'image_emoticon68',
+    'what': 'image_emoticon69',
+    '酸爽': 'image_emoticon70',
+    '呀咩爹': 'image_emoticon71',
+    '笑尿': 'image_emoticon72',
+    '挖鼻': 'image_emoticon73',
+    '犀利': 'image_emoticon74',
+    '小红脸': 'image_emoticon75',
+    '懒得理': 'image_emoticon76',
     '沙发': 'image_emoticon77',
     '手纸': 'image_emoticon78',
     '香蕉': 'image_emoticon79',
@@ -69,13 +81,25 @@ abstract final class TiebaEmoticons {
     '红领巾': 'image_emoticon82',
     '蜡烛': 'image_emoticon83',
     '三道杠': 'image_emoticon84',
-    '吃瓜': 'image_emoticon85',
-    '狗头': 'image_emoticon86',
-    '捂脸': 'image_emoticon87',
-    '酸了': 'image_emoticon88',
+    '暗中观察': 'image_emoticon85',
+    '吃瓜': 'image_emoticon86',
+    '喝酒': 'image_emoticon87',
+    '噗': 'image_emoticon89',
+    '欢呼': 'image_emoticon95',
+    '奥特曼': 'image_emoticon125',
+    '不听': 'image_emoticon126',
+    '望远镜': 'image_emoticon128',
+    '鼠2': 'image_emoticon137',
   };
 
+  /// 已打包进本地 `assets/emoticons/` 的全部新版黄豆及客户端表情 ID。
+  static final Set<String> bundledIds = Set<String>.unmodifiable({
+    for (var i = 1; i <= 50; i++) 'image_emoticon$i',
+    for (var i = 61; i <= 137; i++) 'image_emoticon$i',
+  });
+
   static final Map<String, String> idToName = {
+    'image_emoticon31': '生气',
     for (final e in nameToId.entries) e.value: e.key,
   };
 
@@ -83,17 +107,30 @@ abstract final class TiebaEmoticons {
     for (final e in nameToId.entries) TiebaEmoticon(id: e.value, name: e.key),
   ];
 
+  static String normalizeId(String id) {
+    final clean = id.trim();
+    if (clean == 'image_emoticon') return 'image_emoticon1';
+    return clean;
+  }
+
   static String? idForName(String name) => nameToId[name];
 
   static String? nameForId(String id) {
-    final normalized = id == 'image_emoticon' ? 'image_emoticon1' : id;
+    final normalized = normalizeId(id);
+    if (normalized.isEmpty) return null;
     return idToName[normalized];
   }
 
+  /// 命中本地打包的新版表情资源时返回 asset 路径，否则返回 null（走远程回退）。
+  static String? assetPathForId(String id) {
+    final normalized = normalizeId(id);
+    if (normalized.isEmpty || !bundledIds.contains(normalized)) return null;
+    return 'assets/emoticons/$normalized.png';
+  }
+
   static String urlForId(String id) {
-    final clean = id.trim();
-    if (clean.isEmpty) return '';
-    final normalized = clean == 'image_emoticon' ? 'image_emoticon1' : clean;
+    final normalized = normalizeId(id);
+    if (normalized.isEmpty) return '';
     return 'https://tb2.bdstatic.com/tb/editor/images/client/$normalized.png';
   }
 }

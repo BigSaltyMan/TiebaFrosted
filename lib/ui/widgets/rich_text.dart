@@ -221,8 +221,9 @@ class _InlineRichTextState extends State<_InlineRichText> {
             ),
           );
         case RichEmoticonNode(:final id, :final name):
+          final assetPath = TiebaEmoticons.assetPathForId(id);
           final url = TiebaEmoticons.urlForId(id);
-          if (url.isEmpty) {
+          if (assetPath == null && url.isEmpty) {
             spans.add(TextSpan(text: '#($name)'));
           } else {
             spans.add(
@@ -231,6 +232,7 @@ class _InlineRichTextState extends State<_InlineRichText> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 1),
                   child: TiebaEmoticonImage(
+                    assetPath: assetPath,
                     url: url,
                     size: emoSize,
                     fallbackName: name,

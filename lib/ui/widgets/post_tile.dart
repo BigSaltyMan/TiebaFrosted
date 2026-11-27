@@ -374,8 +374,9 @@ class _SubPostPreviewLine extends StatelessWidget {
         case RichVoiceNode():
           preview.add(const TextSpan(text: '[语音]'));
         case RichEmoticonNode(:final id, :final name):
+          final assetPath = TiebaEmoticons.assetPathForId(id);
           final url = TiebaEmoticons.urlForId(id);
-          if (url.isEmpty) {
+          if (assetPath == null && url.isEmpty) {
             preview.add(TextSpan(text: '#($name)'));
           } else {
             preview.add(
@@ -384,6 +385,7 @@ class _SubPostPreviewLine extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 1),
                   child: TiebaEmoticonImage(
+                    assetPath: assetPath,
                     url: url,
                     size: emoSize,
                     fallbackName: name,

@@ -7,8 +7,8 @@ TiebaFrosted 作为 TiebaLite 的衍生作品并静态链接了 `prism_ui`，整
 | 组件 | 版本 | 许可 | 说明 |
 | --- | --- | --- | --- |
 | [TiebaLite](https://github.com/HuanCheng65/TiebaLite) | 源工程参照 | **GPL-3.0** | 接口协议与业务容错规则来源 |
-| [`prism_ui`](https://github.com/chen08209/prism_ui) | path: `FlClash/plugins/prism_ui` 0.1.2 | **GPL-3.0** | 液态玻璃底栏 / 卡片 / 弹层 / 转场 / 图标引擎 |
-| [`dynamic_color`](https://pub.dev/packages/dynamic_color) | path: `FlClash/plugins/dynamic_color` | **Apache-2.0** | Android 12+ 壁纸取色（Monet） |
+| [`prism_ui`](https://github.com/chen08209/prism_ui) | path: `plugins/prism_ui` 0.1.2 | **GPL-3.0** | 液态玻璃底栏 / 卡片 / 弹层 / 转场 / 图标引擎 |
+| [`dynamic_color`](https://pub.dev/packages/dynamic_color) | path: `plugins/dynamic_color` | **Apache-2.0** | Android 12+ 壁纸取色（Monet） |
 | [dio](https://pub.dev/packages/dio) | ^5.7.0 | MIT | HTTP 客户端 |
 | [provider](https://pub.dev/packages/provider) | ^6.1.2 | MIT | 状态注入 |
 | [shared_preferences](https://pub.dev/packages/shared_preferences) | ^2.3.0 | BSD-3-Clause | 设置持久化 |
@@ -28,3 +28,4 @@ TiebaFrosted 作为 TiebaLite 的衍生作品并静态链接了 `prism_ui`，整
 ## 图片资源
 
 - `assets/donate/donate_qr.png`：设置页「捐赠」里的赞赏码，仓库作者自备（与 Hobo 项目同款）。
+- `assets/emoticons/`：贴吧移动端新版高清黄豆及客户端默认表情资源。
