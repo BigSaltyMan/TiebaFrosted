@@ -229,13 +229,13 @@ Rect _surfaceRectIn(RenderBox box) {
 class _AlertGlass extends SingleChildRenderObjectWidget {
   const _AlertGlass({
     required this.style,
-    required this.rim,
+    this.rim,
     required this.shadows,
     super.child,
   });
 
   final LiquidGlassStyle style;
-  final LiquidGlassRim rim;
+  final LiquidGlassRim? rim;
   final List<BoxShadow> shadows;
 
   @override
@@ -269,8 +269,8 @@ class _RenderAlertGlass extends RenderProxyBox {
     markNeedsPaint();
   }
 
-  LiquidGlassRim _rim;
-  set rim(LiquidGlassRim value) {
+  LiquidGlassRim? _rim;
+  set rim(LiquidGlassRim? value) {
     if (value == _rim) {
       return;
     }
@@ -313,7 +313,7 @@ class _RenderAlertGlass extends RenderProxyBox {
         steadyFrost: true,
         rim: _rim,
       );
-      _rim.paintLine(context.canvas, rect, AppCorner.alert);
+      _rim?.paintLine(context.canvas, rect, AppCorner.alert);
     }
     super.paint(context, offset);
   }
@@ -372,6 +372,9 @@ class AlertDialog extends StatelessWidget {
   /// The last action destroys data: red on the plain fill, as in UIKit.
   final bool destructive;
 
+  /// Whether to draw the glass rim around the dialog.
+  final bool showRim;
+
   const AlertDialog({
     super.key,
     required this.title,
@@ -381,6 +384,7 @@ class AlertDialog extends StatelessWidget {
     this.padding,
     this.hasFields = false,
     this.destructive = false,
+    this.showRim = true,
   });
 
   @override
@@ -489,7 +493,7 @@ class AlertDialog extends StatelessWidget {
       child: glass
           ? _AlertGlass(
               style: LiquidGlassStyle.alert(colorScheme),
-              rim: LiquidGlassRim.alert(colorScheme),
+              rim: showRim ? LiquidGlassRim.alert(colorScheme) : null,
               shadows: menuShadows(colorScheme),
               child: dialog,
             )
