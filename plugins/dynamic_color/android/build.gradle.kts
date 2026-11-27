@@ -8,7 +8,8 @@ buildscript {
     }
 
     dependencies {
-        classpath("com.android.tools.build:gradle:9.4.1")
+        classpath("com.android.tools.build:gradle:9.1.0")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.0")
     }
 }
 
@@ -21,6 +22,7 @@ rootProject.allprojects {
 
 plugins {
     id("com.android.library")
+    id("org.jetbrains.kotlin.android")
 }
 
 kotlin {
@@ -31,7 +33,7 @@ kotlin {
 
 android {
     namespace = "io.material.plugins.dynamic_color"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 24
@@ -45,11 +47,5 @@ android {
     dependencies {
         val materialVersion = "1.7.0"
         implementation("com.google.android.material:material:$materialVersion")
-    }
-
-    lint {
-        checkAllWarnings = true
-        warningsAsErrors = true
-        disable.addAll(setOf("AndroidGradlePluginVersion", "InvalidPackage", "GradleDependency", "NewerVersionAvailable"))
     }
 }

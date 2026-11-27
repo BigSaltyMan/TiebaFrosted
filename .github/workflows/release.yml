@@ -66,7 +66,13 @@ jobs:
           fi
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: |
+          if ! flutter build apk --release > build.log 2>&1; then
+            tail -n 120 build.log
+            echo "::error title=flutter build apk failed::$(tail -n 40 build.log | tr '\n' ' ')"
+            exit 1
+          fi
+          tail -n 40 build.log
 
       - name: Prepare release asset
         id: meta
