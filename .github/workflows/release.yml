@@ -44,8 +44,18 @@ jobs:
 
       - name: Analyze & Test
         run: |
-          flutter analyze --no-fatal-infos
-          flutter test
+          if ! flutter analyze --no-fatal-infos > analyze.log 2>&1; then
+            cat analyze.log
+            echo "::error title=flutter analyze failed::$(tail -n 30 analyze.log | tr '\n' ' ')"
+            exit 1
+          fi
+          cat analyze.log
+          if ! flutter test --reporter expanded > test.log 2>&1; then
+            cat test.log
+            echo "::error title=flutter test failed::$(grep -E '\[E\]|FAILED|Expected:|Actual:|Error:|Exception' test.log | head -n 30 | tr '\n' ' ')"
+            exit 1
+          fi
+          cat test.log
 
       - name: Adjust Gradle heap for runner memory
         run: |

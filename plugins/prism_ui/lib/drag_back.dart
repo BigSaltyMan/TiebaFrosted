@@ -76,6 +76,9 @@ mixin DragBackRouteMixin<T> on ModalRoute<T> {
   @protected
   bool get dragBackEnabled => true;
 
+  @override
+  bool get popGestureEnabled => dragBackEnabled && super.popGestureEnabled;
+
   /// Whether a drag down dismisses too, locking to the axis it sets off on.
   @protected
   bool get dragBackDownward => false;
