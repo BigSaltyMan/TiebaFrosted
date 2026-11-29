@@ -1,0 +1,144 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # 每天北京时间 08:30（UTC 00:30）自动检查上游 ashshay/TiebaFrosted 更新
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: '即使版本号未变化也重新编译并发布 Release APK'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: '仅试合并并验证测试，不推送也不发布'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.merge.outputs.updated }}
+      tag: ${{ steps.merge.outputs.tag }}
+      trigger_release: ${{ steps.push.outputs.trigger_release }}
+    steps:
+      - name: Checkout fork repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Sync & merge upstream
+        id: merge
+        run: |
+          ARGS=""
+          if [ "${{ inputs.force_release }}" = "true" ]; then
+            ARGS="--force-release"
+          fi
+          python3 tool/sync_upstream.py $ARGS
+
+      - name: Set up Flutter
+        if: steps.merge.outputs.updated == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify merged code (pub get, analyze, test)
+        if: steps.merge.outputs.updated == 'true'
+        run: |
+          flutter pub get
+          if ! git diff --quiet pubspec.lock; then
+            git add pubspec.lock
+            git commit --amend --no-edit
+          fi
+          if ! flutter analyze --no-fatal-infos > analyze.log 2>&1; then
+            cat analyze.log
+            echo "::error title=flutter analyze failed after upstream sync::$(tail -n 30 analyze.log | tr '\n' ' ')"
+            exit 1
+          fi
+          cat analyze.log
+          if ! flutter test --reporter expanded > test.log 2>&1; then
+            cat test.log
+            echo "::error title=flutter test failed after upstream sync::$(grep -E '\[E\]|FAILED|Expected:|Actual:|Error:|Exception' test.log | head -n 30 | tr '\n' ' ')"
+            exit 1
+          fi
+          cat test.log
+
+      - name: Push synced branch and tag
+        id: push
+        env:
+          UPDATED: ${{ steps.merge.outputs.updated }}
+          SHOULD_RELEASE: ${{ steps.merge.outputs.should_release }}
+          TAG: ${{ steps.merge.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE_RELEASE: ${{ inputs.force_release }}
+        run: |
+          TRIGGER="false"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run enabled: skipping push and release."
+          else
+            if [ "$UPDATED" = "true" ]; then
+              git push origin main
+            fi
+            if [ "$SHOULD_RELEASE" = "true" ]; then
+              if [ "$FORCE_RELEASE" = "true" ]; then
+                git tag -fa "$TAG" -m "TiebaFrosted $TAG"
+                git push origin "$TAG" --force
+              else
+                git tag -a "$TAG" -m "TiebaFrosted $TAG"
+                git push origin "$TAG"
+              fi
+              TRIGGER="true"
+            fi
+          fi
+          echo "trigger_release=${TRIGGER}" >> "$GITHUB_OUTPUT"
+
+      - name: Write workflow summary
+        if: always()
+        env:
+          UPDATED: ${{ steps.merge.outputs.updated }}
+          COUNT: ${{ steps.merge.outputs.commit_count }}
+          TAG: ${{ steps.merge.outputs.tag }}
+          TRIGGER: ${{ steps.push.outputs.trigger_release }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            echo "## Upstream Sync Summary"
+            if [ "$UPDATED" = "true" ]; then
+              echo "- Merged **${COUNT}** upstream commit(s) into \`main\`."
+              echo "- Target version tag: \`${TAG}\`"
+              echo "- Dry run: \`${DRY_RUN:-false}\`"
+              echo "- Release APK triggered: \`${TRIGGER:-false}\`"
+            else
+              echo "- Already up to date with \`ashshay/TiebaFrosted:main\` (0 new commits)."
+              if [ "$TRIGGER" = "true" ]; then
+                echo "- Force release triggered for \`${TAG}\`."
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.trigger_release == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.sync.outputs.tag }}
+      tag: ${{ needs.sync.outputs.tag }}
+    permissions:
+      contents: write
