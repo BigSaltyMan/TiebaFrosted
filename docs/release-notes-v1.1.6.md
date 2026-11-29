@@ -1,12 +1,12 @@
 # TiebaFrosted v1.1.6
 
-这一版将全部贴吧黄豆表情替换为新版高清移动端样式，并内置打包进应用资源（离线秒开、高分屏清晰渲染），同时补全独立构建所需的本地插件依赖。
+这一版主要包含三项改动：**修复首页关注贴吧网格显示不全**、**修复预测性返回手势动画缓慢**，以及在**看图页长按选单中新增「分享图片」**。
 
 ## 安装
 
 | 文件 | 适用 |
 | --- | --- |
-| `TiebaFrosted-1.1.6-release.apk` | 通用包（arm64-v8a + armeabi-v7a + x86_64） |
+| `TiebaFrosted-1.1.6-release.apk` | 通用包（arm64-v8a + armeabi-v7a + x86_64，57.3 MB） |
 
 ```powershell
 adb install -r TiebaFrosted-1.1.6-release.apk
@@ -18,16 +18,30 @@ adb install -r TiebaFrosted-1.1.6-release.apk
 
 ## 更新内容
 
-### 全部黄豆表情替换为新版高清样式
+### 修复首页关注贴吧列表显示不全
 
-- **内置 127 个新版高清表情资源**（`assets/emoticons/image_emoticon1.png`–`50.png`、`61.png`–`137.png`），全面替换此前从 `tb2.bdstatic.com` 加载的旧版低分辨率 30×30 黄豆表情。
-- **全场景统一生效**：帖子正文富文本、楼中楼预览行、发帖/回帖表情选择面板均优先使用本地新版高清资源，离线即刻渲染、零网络等待；未收录的未来表情 ID 自动回退远程加载与 `#(表情名)` 文本兜底。
-- **修正并扩充表情映射**：修正 `暗中观察`（85）、`吃瓜`（86）、`喝酒`（87）等名称与 ID 错位问题，兼容新旧两代 `生气`（`image_emoticon31` / `image_emoticon61`），并在表情面板中补充 `小乖`、`捂嘴笑`、`你懂的`、`what`、`酸爽`、`呀咩爹`、`笑尿`、`挖鼻`、`犀利`、`小红脸`、`懒得理`、`噗`、`欢呼`、`奥特曼`、`不听`、`望远镜`、`鼠2` 等新版常用表情。
+- **根因**：网格模式仅在显示「经过贴吧」header 时才留出顶栏高度 `top + 8`，无访问记录或关闭「首页显示『经过贴吧』」时网格直接从 `8dp` 起排，前两行被透明顶栏遮挡；关注的吧不足一屏时无法滚动露出。
+- 修复后无 header 时网格自身补齐 `top + 8` 顶部内边距。
 
-### 构建与工程自包含
+### 修复预测性返回动画缓慢
 
-- 内置 `plugins/prism_ui` 与 `plugins/dynamic_color` 依赖，解除对原仓库作者本机路径的硬编码依赖，支持本地与 GitHub Actions 独立构建发布。
+- **根因**：Flutter 默认 `TransitionRoute.handleCommitBackGesture()` 在 `navigator.pop()` 后会强行调用 `controller.reverse(from: 1.0)`，既让页面先跳回起点，又把 `CardRouteMixin` 的弹簧收尾替换成了约 550ms 的线性慢速倒播；取消手势的 `forward()` 同样走线性长时长。
+- 为卡片路由与看图路由覆写提交/取消收尾，改用 `CardRouteMixin` 弹簧从当前手势进度直接收尾/回弹，并在 `PredictiveBackHost` 中加入活动手势守卫，避免底层路由重复收到回调。
+
+### 图片长按选单新增「分享图片」
+
+- 全屏看图页长按「图片操作」选单新增**「分享图片」**。
+- Android 端通过 `FileProvider`（`cache/share/`，自动清理 10 分钟前旧缓存）携带 `ClipData` 与 `FLAG_GRANT_READ_URI_PERMISSION` 拉起系统图片分享面板，优先复用本地二级图片缓存。
+
+### 其它
+
 - 版本号 `1.1.6`（build 14）。
+
+## 验证
+
+- `flutter analyze --no-fatal-infos` → **0 issues**
+- `flutter test` → **124/124 全部通过**
+- 雷电模拟器（Android 14）实测通过首页无历史栏网格布局与看图页长按「分享图片」
 
 ## 开源许可
 
