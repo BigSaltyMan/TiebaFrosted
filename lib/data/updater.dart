@@ -89,15 +89,23 @@ UpdateInfo? updateInfoFromRelease(Map<String, dynamic> release) {
   var size = 0;
   final assets = release['assets'];
   if (assets is List) {
+    // 优先挑选 arm64 精简包（体积约通用包的一半），否则回退首个 .apk 附件。
     for (final asset in assets) {
       if (asset is! Map) continue;
       final name = asset['name']?.toString().toLowerCase() ?? '';
       if (!name.endsWith('.apk')) continue;
       final url = asset['browser_download_url']?.toString() ?? '';
       if (url.isEmpty) continue;
-      downloadUrl = url;
-      size = int.tryParse(asset['size']?.toString() ?? '') ?? 0;
-      break;
+      final assetSize = int.tryParse(asset['size']?.toString() ?? '') ?? 0;
+      if (name.contains('arm64')) {
+        downloadUrl = url;
+        size = assetSize;
+        break;
+      }
+      if (downloadUrl.isEmpty) {
+        downloadUrl = url;
+        size = assetSize;
+      }
     }
   }
 
@@ -136,7 +144,7 @@ UpdateInfo? pickLatestUpdate(
 class FrostedUpdater extends ChangeNotifier {
   FrostedUpdater(this._prefs);
 
-  static const owner = 'ashshay';
+  static const owner = 'BigSaltyMan';
   static const repository = 'TiebaFrosted';
   static const repoUrl = 'https://github.com/$owner/$repository';
   static const releasesPage = '$repoUrl/releases';

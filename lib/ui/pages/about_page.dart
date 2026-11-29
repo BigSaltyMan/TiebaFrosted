@@ -99,6 +99,24 @@ class _AboutPageState extends State<AboutPage> {
           FrostedSettingsGroup(
             children: [
               FrostedListRow(
+                title: const Text('当前仓库 TiebaFrosted'),
+                subtitle: const Text('BigSaltyMan/TiebaFrosted · 新版黄豆表情与自动构建'),
+                trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),
+                onPressed: () => openExternalUrl(
+                  context,
+                  'https://github.com/BigSaltyMan/TiebaFrosted',
+                ),
+              ),
+              FrostedListRow(
+                title: const Text('上游工程 TiebaFrosted'),
+                subtitle: const Text('ashshay/TiebaFrosted · GPL-3.0'),
+                trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),
+                onPressed: () => openExternalUrl(
+                  context,
+                  'https://github.com/ashshay/TiebaFrosted',
+                ),
+              ),
+              FrostedListRow(
                 title: const Text('源工程 TiebaLite'),
                 subtitle: const Text('GPL-3.0 · 协议与容错规则参照'),
                 trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),

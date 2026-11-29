@@ -137,6 +137,7 @@ jobs:
     needs: sync
     if: needs.sync.outputs.trigger_release == 'true'
     uses: ./.github/workflows/release.yml
+    secrets: inherit
     with:
       ref: ${{ needs.sync.outputs.tag }}
       tag: ${{ needs.sync.outputs.tag }}

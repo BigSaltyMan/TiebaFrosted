@@ -69,6 +69,37 @@ void main() {
       expect(info.sizeLabel, '21 MB');
     });
 
+    test('同时存在通用包与 arm64 精简包时优先选择 arm64', () {
+      final info = updateInfoFromRelease(
+        release(
+          tag: 'v1.2.0',
+          assets: [
+            {
+              'name': 'TiebaFrosted-1.2.0-release.apk',
+              'browser_download_url': 'https://example.com/universal.apk',
+              'size': 57 * 1024 * 1024,
+            },
+            {
+              'name': 'TiebaFrosted-1.2.0-arm64.apk',
+              'browser_download_url': 'https://example.com/arm64.apk',
+              'size': 23 * 1024 * 1024,
+            },
+          ],
+        ),
+      );
+      expect(info, isNotNull);
+      expect(info!.downloadUrl, 'https://example.com/arm64.apk');
+      expect(info.sizeLabel, '23 MB');
+    });
+
+    test('更新源指向 BigSaltyMan 仓库', () {
+      expect(FrostedUpdater.owner, 'BigSaltyMan');
+      expect(
+        FrostedUpdater.repoUrl,
+        'https://github.com/BigSaltyMan/TiebaFrosted',
+      );
+    });
+
     test('没有 APK 附件时退回 Release 页面', () {
       final info = updateInfoFromRelease(release(tag: 'v1.2.0'));
       expect(info!.downloadUrl, contains('/releases/tag/v1.2.0'));

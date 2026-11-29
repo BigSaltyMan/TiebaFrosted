@@ -5,6 +5,9 @@ Merges upstream/main into the current branch while preserving:
 - Local vendored plugins (`plugins/prism_ui`, `plugins/dynamic_color`)
 - Bundled 127 new-style Tieba yellow-bean emoticons (`assets/emoticons/`)
 - Emoticon rendering call sites (`assetPath: TiebaEmoticons.assetPathForId(id)`)
+- Fixed Android release signing (`android/app/build.gradle.kts` reading `android/key.properties`)
+- Fork in-app updater pointing to `BigSaltyMan/TiebaFrosted` & preferring `arm64` APKs
+- Fork repository attribution in `lib/ui/pages/about_page.dart`
 - Minimum Android Gradle Plugin version (>= 9.1.1) for Flutter 3.50+
 - Fork CI workflows (`.github/workflows/`)
 """
@@ -20,6 +23,8 @@ from pathlib import Path
 
 UPSTREAM_URL = "https://github.com/ashshay/TiebaFrosted.git"
 UPSTREAM_BRANCH = "main"
+FORK_OWNER = "BigSaltyMan"
+FORK_REPO = "TiebaFrosted"
 MIN_AGP_VERSION = (9, 1, 1)
 
 
@@ -203,7 +208,180 @@ def patch_emoticon_callsites(text: str) -> str:
     return pattern.sub(repl, text)
 
 
-def verify_emoticon_invariants(repo: Path) -> list[str]:
+def patch_app_build_gradle(text: str) -> str:
+    """Ensure android/app/build.gradle.kts uses key.properties release signing when present."""
+    if "hasReleaseSigning" in text and "key.properties" in text:
+        return text
+
+    imports = "import java.io.FileInputStream\nimport java.util.Properties\n\n"
+    if "import java.util.Properties" not in text:
+        text = imports + text
+
+    props_block = (
+        "\nval keystoreProperties = Properties()\n"
+        'val keystorePropertiesFile = rootProject.file("key.properties")\n'
+        "val hasReleaseSigning = keystorePropertiesFile.exists().also { exists ->\n"
+        "    if (exists) {\n"
+        "        FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }\n"
+        "    }\n"
+        "}\n\n"
+    )
+    if "val hasReleaseSigning" not in text:
+        text = re.sub(
+            r"(plugins\s*\{[\s\S]*?\})\s*\r?\n\s*(android\s*\{)",
+            lambda m: f"{m.group(1)}\n{props_block}{m.group(2)}",
+            text,
+            count=1,
+        )
+
+    signing_block = (
+        "    signingConfigs {\n"
+        "        if (hasReleaseSigning) {\n"
+        '            create("release") {\n'
+        '                keyAlias = keystoreProperties.getProperty("keyAlias")\n'
+        '                keyPassword = keystoreProperties.getProperty("keyPassword")\n'
+        '                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))\n'
+        '                storePassword = keystoreProperties.getProperty("storePassword")\n'
+        "            }\n"
+        "        }\n"
+        "    }\n\n"
+    )
+    if 'create("release")' not in text:
+        text = re.sub(
+            r"(\n)([ \t]*buildTypes\s*\{)",
+            lambda m: f"\n{signing_block}{m.group(2)}",
+            text,
+            count=1,
+        )
+
+    text = re.sub(
+        r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+        (
+            "signingConfig = if (hasReleaseSigning) {\n"
+            '                signingConfigs.getByName("release")\n'
+            "            } else {\n"
+            '                signingConfigs.getByName("debug")\n'
+            "            }"
+        ),
+        text,
+        count=1,
+    )
+    return text
+
+
+def patch_updater_dart(text: str) -> str:
+    """Keep fork release source (BigSaltyMan) and prefer arm64 APK in updater."""
+    text = re.sub(
+        r"(static const owner\s*=\s*')[^']+(';)",
+        rf"\g<1>{FORK_OWNER}\g<2>",
+        text,
+    )
+
+    if "name.contains('arm64')" not in text:
+        old_block = re.compile(
+            r"([ \t]+)downloadUrl = url;\r?\n"
+            r"\1size = int\.tryParse\(asset\['size'\]\?\.toString\(\) \?\? ''\) \?\? 0;\r?\n"
+            r"\1break;",
+            flags=re.MULTILINE,
+        )
+
+        def repl(m: re.Match[str]) -> str:
+            ind = m.group(1)
+            return (
+                f"{ind}final assetSize = int.tryParse(asset['size']?.toString() ?? '') ?? 0;\n"
+                f"{ind}if (name.contains('arm64')) {{\n"
+                f"{ind}  downloadUrl = url;\n"
+                f"{ind}  size = assetSize;\n"
+                f"{ind}  break;\n"
+                f"{ind}}}\n"
+                f"{ind}if (downloadUrl.isEmpty) {{\n"
+                f"{ind}  downloadUrl = url;\n"
+                f"{ind}  size = assetSize;\n"
+                f"{ind}}}"
+            )
+
+        text = old_block.sub(repl, text, count=1)
+
+    return text
+
+
+def patch_about_page(text: str) -> str:
+    """Ensure fork & upstream repo links appear in AboutPage."""
+    if f"https://github.com/{FORK_OWNER}/{FORK_REPO}" in text:
+        return text
+
+    fork_rows = (
+        "              FrostedListRow(\n"
+        "                title: const Text('当前仓库 TiebaFrosted'),\n"
+        f"                subtitle: const Text('{FORK_OWNER}/{FORK_REPO} · 新版黄豆表情与自动构建'),\n"
+        "                trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),\n"
+        "                onPressed: () => openExternalUrl(\n"
+        "                  context,\n"
+        f"                  'https://github.com/{FORK_OWNER}/{FORK_REPO}',\n"
+        "                ),\n"
+        "              ),\n"
+        "              FrostedListRow(\n"
+        "                title: const Text('上游工程 TiebaFrosted'),\n"
+        "                subtitle: const Text('ashshay/TiebaFrosted · GPL-3.0'),\n"
+        "                trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),\n"
+        "                onPressed: () => openExternalUrl(\n"
+        "                  context,\n"
+        "                  'https://github.com/ashshay/TiebaFrosted',\n"
+        "                ),\n"
+        "              ),\n"
+    )
+    anchor = "              FrostedListRow(\n                title: const Text('源工程 TiebaLite'),"
+    if anchor in text:
+        text = text.replace(anchor, fork_rows + anchor, 1)
+    return text
+
+
+def patch_updater_test(text: str) -> str:
+    """Ensure fork updater unit tests stay present after upstream test merges."""
+    extra_tests = ""
+    if "优先选择 arm64" not in text:
+        extra_tests += (
+            "\n    test('同时存在通用包与 arm64 精简包时优先选择 arm64', () {\n"
+            "      final info = updateInfoFromRelease(\n"
+            "        release(\n"
+            "          tag: 'v1.2.0',\n"
+            "          assets: [\n"
+            "            {\n"
+            "              'name': 'TiebaFrosted-1.2.0-release.apk',\n"
+            "              'browser_download_url': 'https://example.com/universal.apk',\n"
+            "              'size': 57 * 1024 * 1024,\n"
+            "            },\n"
+            "            {\n"
+            "              'name': 'TiebaFrosted-1.2.0-arm64.apk',\n"
+            "              'browser_download_url': 'https://example.com/arm64.apk',\n"
+            "              'size': 23 * 1024 * 1024,\n"
+            "            },\n"
+            "          ],\n"
+            "        ),\n"
+            "      );\n"
+            "      expect(info, isNotNull);\n"
+            "      expect(info!.downloadUrl, 'https://example.com/arm64.apk');\n"
+            "      expect(info.sizeLabel, '23 MB');\n"
+            "    });\n"
+        )
+    if f"更新源指向 {FORK_OWNER} 仓库" not in text:
+        extra_tests += (
+            f"\n    test('更新源指向 {FORK_OWNER} 仓库', () {{\n"
+            f"      expect(FrostedUpdater.owner, '{FORK_OWNER}');\n"
+            "      expect(\n"
+            "        FrostedUpdater.repoUrl,\n"
+            f"        'https://github.com/{FORK_OWNER}/{FORK_REPO}',\n"
+            "      );\n"
+            "    });\n"
+        )
+    if extra_tests:
+        anchor = "    test('没有 APK 附件时退回 Release 页面'"
+        if anchor in text:
+            text = text.replace(anchor, extra_tests.lstrip("\n") + "\n" + anchor, 1)
+    return text
+
+
+def verify_fork_invariants(repo: Path) -> list[str]:
     issues: list[str] = []
     emo_dir = repo / "assets/emoticons"
     pngs = list(emo_dir.glob("image_emoticon*.png")) if emo_dir.exists() else []
@@ -220,6 +398,21 @@ def verify_emoticon_invariants(repo: Path) -> list[str]:
         for m in re.finditer(r"TiebaEmoticonImage\(([\s\S]*?)\)", txt):
             if "assetPath:" not in m.group(1):
                 issues.append(f"{rel} calls TiebaEmoticonImage without assetPath")
+
+    updater_file = repo / "lib/data/updater.dart"
+    if updater_file.exists():
+        u_txt = updater_file.read_text(encoding="utf-8")
+        if f"static const owner = '{FORK_OWNER}';" not in u_txt:
+            issues.append(f"lib/data/updater.dart owner is not '{FORK_OWNER}'")
+        if "arm64" not in u_txt:
+            issues.append("lib/data/updater.dart lost arm64 APK preference")
+
+    gradle_file = repo / "android/app/build.gradle.kts"
+    if gradle_file.exists():
+        g_txt = gradle_file.read_text(encoding="utf-8")
+        if "key.properties" not in g_txt or 'create("release")' not in g_txt:
+            issues.append("android/app/build.gradle.kts lost release signing configuration")
+
     return issues
 
 
@@ -236,18 +429,36 @@ def annotate_release_notes(repo: Path, version: str) -> None:
     if not notes.exists():
         return
     txt = notes.read_text(encoding="utf-8")
-    if "assets/emoticons/" in txt or "新版高清贴吧黄豆" in txt:
-        return
-    addition = (
-        "\n### 本分支附加改动\n\n"
-        "- 保留全部 127 个内置新版高清贴吧黄豆及移动端默认表情（`assets/emoticons/`），离线秒开清晰渲染。\n"
-        "- 由 GitHub Actions 自动同步上游并构建发布。\n"
+
+    # Add arm64 slim APK row to installation table if upstream only listed universal APK
+    arm64_name = f"TiebaFrosted-{version}-arm64.apk"
+    universal_row = f"| `TiebaFrosted-{version}-release.apk` |"
+    if arm64_name not in txt and universal_row in txt:
+        arm64_row = (
+            f"| `{arm64_name}` | **推荐** · 主流现代安卓手机（`arm64-v8a` 精简包，体积约通用包一半） |\n"
+        )
+        txt = txt.replace(universal_row, arm64_row + universal_row, 1)
+
+    # Replace upstream debug-signing notice with fork fixed release signing note
+    txt = txt.replace(
+        "- 本包使用 debug 签名，仅供测试；正式分发请自行签名",
+        "- 本分支使用固定 Release 密钥签名，支持覆盖升级保留数据（从旧临时 debug 包切换时需先卸载一次）",
     )
-    marker = "\n## 开源许可"
-    if marker in txt:
-        txt = txt.replace(marker, addition + marker, 1)
-    else:
-        txt = txt.rstrip() + "\n" + addition
+
+    if "assets/emoticons/" not in txt and "新版高清贴吧黄豆" not in txt:
+        addition = (
+            "\n### 本分支附加改动\n\n"
+            "- 保留全部 127 个内置新版高清贴吧黄豆及移动端默认表情（`assets/emoticons/`），离线秒开清晰渲染。\n"
+            f"- 同时构建 `{arm64_name}` 精简包与通用包，并使用固定 Release 签名支持直接覆盖升级。\n"
+            f"- 应用内「检查更新」指向 `{FORK_OWNER}/{FORK_REPO}` 并优先下载 `arm64` 精简包。\n"
+            "- 由 GitHub Actions 自动同步上游并构建发布。\n"
+        )
+        marker = "\n## 开源许可"
+        if marker in txt:
+            txt = txt.replace(marker, addition + marker, 1)
+        else:
+            txt = txt.rstrip() + "\n" + addition
+
     notes.write_text(txt, encoding="utf-8")
 
 
@@ -345,6 +556,29 @@ def main() -> int:
             run(["git", "checkout", "--theirs", rel])
             sync_android_gradle_versions(repo)
             run(["git", "add", rel])
+        elif rel == "android/app/build.gradle.kts":
+            run(["git", "checkout", "--theirs", rel])
+            patched = patch_app_build_gradle(path.read_text(encoding="utf-8"))
+            if "hasReleaseSigning" in patched:
+                path.write_text(patched, encoding="utf-8")
+                run(["git", "add", rel])
+        elif rel == "lib/data/updater.dart":
+            run(["git", "checkout", "--theirs", rel])
+            patched = patch_updater_dart(path.read_text(encoding="utf-8"))
+            if f"static const owner = '{FORK_OWNER}';" in patched and "arm64" in patched:
+                path.write_text(patched, encoding="utf-8")
+                run(["git", "add", rel])
+        elif rel == "lib/ui/pages/about_page.dart":
+            run(["git", "checkout", "--theirs", rel])
+            patched = patch_about_page(path.read_text(encoding="utf-8"))
+            if f"https://github.com/{FORK_OWNER}/{FORK_REPO}" in patched:
+                path.write_text(patched, encoding="utf-8")
+                run(["git", "add", rel])
+        elif rel == "test/updater_test.dart":
+            run(["git", "checkout", "--theirs", rel])
+            patched = patch_updater_test(path.read_text(encoding="utf-8"))
+            path.write_text(patched, encoding="utf-8")
+            run(["git", "add", rel])
         elif rel.startswith("docs/release-notes-") and rel.endswith(".md"):
             run(["git", "checkout", "--theirs", rel])
             run(["git", "add", rel])
@@ -402,18 +636,25 @@ def main() -> int:
         )
     sync_android_gradle_versions(repo)
 
-    for rel in ("lib/ui/widgets/post_tile.dart", "lib/ui/widgets/rich_text.dart"):
+    for rel, patcher in (
+        ("android/app/build.gradle.kts", patch_app_build_gradle),
+        ("lib/data/updater.dart", patch_updater_dart),
+        ("lib/ui/pages/about_page.dart", patch_about_page),
+        ("test/updater_test.dart", patch_updater_test),
+        ("lib/ui/widgets/post_tile.dart", patch_emoticon_callsites),
+        ("lib/ui/widgets/rich_text.dart", patch_emoticon_callsites),
+    ):
         p = repo / rel
         if p.exists():
             orig = p.read_text(encoding="utf-8")
-            patched = patch_emoticon_callsites(orig)
+            patched = patcher(orig)
             if patched != orig:
                 p.write_text(patched, encoding="utf-8")
 
-    # 7. Verify emoticon invariants
-    issues = verify_emoticon_invariants(repo)
+    # 7. Verify fork invariants
+    issues = verify_fork_invariants(repo)
     if issues:
-        emit_error("Emoticon invariant check failed", "; ".join(issues))
+        emit_error("Fork invariant check failed", "; ".join(issues))
         run(["git", "merge", "--abort"], check=False)
         return 1
 

@@ -71,6 +71,29 @@ jobs:
           fi
           cat test.log
 
+      - name: Configure release signing
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/release.jks
+            if ! keytool -list -keystore android/app/release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error title=Invalid release keystore secrets::Failed to open android/app/release.jks with KEYSTORE_PASSWORD / KEY_ALIAS. Please check your repository Actions secrets."
+              exit 1
+            fi
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=app/release.jks\n' \
+              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Fixed release signing configured and verified."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Using ephemeral debug signing::KEYSTORE_* secrets are not configured; APK will use a fresh debug keystore and cannot be installed over previous CI builds."
+          fi
+
       - name: Adjust Gradle heap for runner memory
         run: |
           MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
@@ -79,16 +102,7 @@ jobs:
             sed -i 's/-Xmx8G -XX:MaxMetaspaceSize=4G/-Xmx4G -XX:MaxMetaspaceSize=1G/' android/gradle.properties
           fi
 
-      - name: Build release APK
-        run: |
-          if ! flutter build apk --release > build.log 2>&1; then
-            tail -n 120 build.log
-            echo "::error title=flutter build apk failed::$(tail -n 40 build.log | tr '\n' ' ')"
-            exit 1
-          fi
-          tail -n 40 build.log
-
-      - name: Prepare release asset
+      - name: Build arm64 & universal release APKs
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -101,23 +115,48 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
-          APK_NAME="TiebaFrosted-${VERSION}-release.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
-          ls -lh "${APK_NAME}"
+
+          APK_ARM64="TiebaFrosted-${VERSION}-arm64.apk"
+          APK_UNIVERSAL="TiebaFrosted-${VERSION}-release.apk"
+
+          echo "=== Building arm64-v8a slim APK ==="
+          if ! flutter build apk --release --target-platform android-arm64 > build_arm64.log 2>&1; then
+            tail -n 120 build_arm64.log
+            echo "::error title=flutter build arm64 apk failed::$(tail -n 40 build_arm64.log | tr '\n' ' ')"
+            exit 1
+          fi
+          cp build/app/outputs/flutter-apk/app-release.apk "${APK_ARM64}"
+
+          echo "=== Building universal APK ==="
+          if ! flutter build apk --release > build_universal.log 2>&1; then
+            tail -n 120 build_universal.log
+            echo "::error title=flutter build universal apk failed::$(tail -n 40 build_universal.log | tr '\n' ' ')"
+            exit 1
+          fi
+          cp build/app/outputs/flutter-apk/app-release.apk "${APK_UNIVERSAL}"
+
+          ls -lh "${APK_ARM64}" "${APK_UNIVERSAL}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "apk=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_arm64=${APK_ARM64}" >> "$GITHUB_OUTPUT"
+          echo "apk_universal=${APK_UNIVERSAL}" >> "$GITHUB_OUTPUT"
           if [ -f "docs/release-notes-${TAG}.md" ]; then
             echo "notes_file=docs/release-notes-${TAG}.md" >> "$GITHUB_OUTPUT"
           else
             echo "notes_file=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload APK artifact
+      - name: Clean up signing files
+        if: always()
+        run: rm -f android/app/release.jks android/key.properties
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.meta.outputs.apk }}
-          path: ${{ steps.meta.outputs.apk }}
+          name: TiebaFrosted-${{ steps.meta.outputs.version }}-apks
+          path: |
+            ${{ steps.meta.outputs.apk_arm64 }}
+            ${{ steps.meta.outputs.apk_universal }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -126,4 +165,6 @@ jobs:
           name: TiebaFrosted ${{ steps.meta.outputs.tag }}
           body_path: ${{ steps.meta.outputs.notes_file }}
           generate_release_notes: ${{ steps.meta.outputs.notes_file == '' }}
-          files: ${{ steps.meta.outputs.apk }}
+          files: |
+            ${{ steps.meta.outputs.apk_arm64 }}
+            ${{ steps.meta.outputs.apk_universal }}

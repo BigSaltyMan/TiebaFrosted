@@ -6,15 +6,16 @@
 
 | 文件 | 适用 |
 | --- | --- |
-| `TiebaFrosted-1.1.9-release.apk` | 通用包（arm64-v8a + armeabi-v7a + x86_64） |
+| `TiebaFrosted-1.1.9-arm64.apk` | **推荐** · 主流现代安卓手机（`arm64-v8a` 精简包，体积约通用包一半） |
+| `TiebaFrosted-1.1.9-release.apk` | 通用包（`arm64-v8a` + `armeabi-v7a` + `x86_64`，老旧机型或模拟器选用） |
 
 ```powershell
-adb install -r TiebaFrosted-1.1.9-release.apk
+adb install -r TiebaFrosted-1.1.9-arm64.apk
 ```
 
 - 最低 Android 7.0（API 24），targetSdk 36
-- 包名 `com.tiebafrosted.app`，可覆盖升级或与 TiebaLite 共存
-- 本包使用 debug 签名，仅供测试；正式分发请自行签名
+- 包名 `com.tiebafrosted.app`，可与 TiebaLite 共存
+- 本分支使用固定 Release 密钥签名，后续版本可直接覆盖安装保留登录与设置数据（若此前装过旧的临时 debug 签名测试包，首次切到正式签名包时需先卸载旧包一次）
 
 ## 修复
 
@@ -37,12 +38,14 @@ adb install -r TiebaFrosted-1.1.9-release.apk
 
 - 同步上游 `ashshay/TiebaFrosted` v1.1.6–v1.1.9 全部更新（首页贴吧网格遮挡修复、预测性返回弹簧动画优化、看图页长按分享与手势缩放修复、评论区「卡片 / 融合」样式、发帖所在地、楼中楼分页修复）。
 - 保留全部 127 个内置新版高清贴吧黄豆及移动端默认表情（`assets/emoticons/`）与离线渲染优化。
+- 启用固定 Release 签名，支持后续版本直接覆盖升级；同时构建 `arm64` 精简包与通用包。
+- 应用内「检查更新」指向本仓库 `BigSaltyMan/TiebaFrosted`，并优先下载 `arm64` 精简包。
 - 版本号 `1.1.9`（build 17）。
 
 ## 验证
 
 - `flutter analyze --no-fatal-infos` → **0 issues**
-- `flutter test` → **136/136 通过**
+- `flutter test` → **全部通过**
 - 看图手势用例覆盖：双指倍率与翻页锁、双击 2.4×/复原/自动换原图、**竖向捏合**、**错峰捏合（竖向 / 横向：第一根先动、第二根后落）**、横滑翻页、下拉关闭 pop
 
 ## 开源许可
