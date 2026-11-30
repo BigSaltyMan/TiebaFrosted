@@ -6,8 +6,10 @@ import 'package:provider/provider.dart';
 
 import '../../core/emoticons.dart';
 import '../../core/html_text.dart';
+import '../../data/font_scale.dart';
 import '../../data/models.dart';
 import '../../data/settings.dart';
+import '../font_tuning.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'glyphs.dart';
@@ -63,6 +65,8 @@ class PostTile extends StatelessWidget {
 
   bool get _isLz => lzUserId > 0 && post.author.id == lzUserId;
 
+  bool get _isMainPost => isFirstFloor && post.floor <= 1;
+
   /// 楼中楼总数：接口给的计数优先，缺失时退回已带下来的预览条数。
   int get _subPostTotal =>
       post.subPostNumber > 0 ? post.subPostNumber : post.subPosts.length;
@@ -72,8 +76,7 @@ class PostTile extends StatelessWidget {
     final settings = context.watch<FrostedSettings>();
     // 首楼（主楼）始终是一张卡片：融合样式只改回复区。楼中楼页顶部那块
     // 虽然也带 isFirstFloor，但它是被点开的普通楼层，仍跟随融合排版。
-    final keepCard = isFirstFloor && post.floor <= 1;
-    if (settings.commentStyle == CommentStyle.merged && !keepCard) {
+    if (settings.commentStyle == CommentStyle.merged && !_isMainPost) {
       return _buildMerged(context, settings);
     }
     return _buildCard(context, settings);
@@ -122,12 +125,15 @@ class PostTile extends StatelessWidget {
                               post.author.displayName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: AppTextStyle.headline
-                                  .of(context)
-                                  .copyWith(
-                                    color: scheme.onSurface,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                              style: context
+                                  .tuneText(
+                                    _isMainPost
+                                        ? AppTextStyle.headline
+                                        : AppTextStyle.subheadline,
+                                    FontCategory.author,
+                                    emphasized: !_isMainPost,
+                                  )
+                                  .copyWith(color: scheme.onSurface),
                             ),
                           ),
                           if (_isLz) ...[
@@ -176,12 +182,9 @@ class PostTile extends StatelessWidget {
           if (leadingTitle.isNotEmpty) ...[
             Text(
               leadingTitle,
-              style: AppTextStyle.body
-                  .of(context)
-                  .copyWith(
-                    color: scheme.onSurface,
-                    fontWeight: FontWeight.w700,
-                  ),
+              style: context
+                  .tuneText(AppTextStyle.body, FontCategory.title)
+                  .copyWith(color: scheme.onSurface),
             ),
             const SizedBox(height: 6),
           ],
@@ -241,6 +244,8 @@ class PostTile extends StatelessWidget {
   }
 
   /// 融合样式：没有卡片底、没有独立操作栏，楼层像官方客户端一样贴在页面底色上。
+  /// 字号与卡片样式回复区对齐（作者与回复正文 15pt，时间/赞 12pt，楼中楼横条 13pt），
+  /// 保持在主楼正文（17pt）之下。
   Widget _buildMerged(BuildContext context, FrostedSettings settings) {
     final scheme = context.colorScheme;
     final showUsername = context.select<FrostedSettings, bool>(
@@ -269,9 +274,9 @@ class PostTile extends StatelessWidget {
           children: [
             GestureDetector(
               onTap: onAuthorTap,
-              child: Avatar(url: post.author.portrait, size: 40),
+              child: Avatar(url: post.author.portrait, size: 36),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -288,12 +293,13 @@ class PostTile extends StatelessWidget {
                                   post.author.displayName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: AppTextStyle.body
-                                      .of(context)
-                                      .copyWith(
-                                        color: scheme.onSurface,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                                  style: context
+                                      .tuneText(
+                                        AppTextStyle.subheadline,
+                                        FontCategory.author,
+                                        emphasized: true,
+                                      )
+                                      .copyWith(color: scheme.onSurface),
                                 ),
                               ),
                             ),
@@ -318,17 +324,14 @@ class PostTile extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       leadingTitle,
-                      style: AppTextStyle.body
-                          .of(context)
-                          .copyWith(
-                            color: scheme.onSurface,
-                            fontWeight: FontWeight.w700,
-                          ),
+                      style: context
+                          .tuneText(AppTextStyle.body, FontCategory.title)
+                          .copyWith(color: scheme.onSurface),
                     ),
                   ],
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 5),
                   _buildContent(context, settings, scheme, merged: true),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       if (meta.isNotEmpty)
@@ -337,7 +340,7 @@ class PostTile extends StatelessWidget {
                             meta,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: AppTextStyle.footnote
+                            style: AppTextStyle.caption1
                                 .of(context)
                                 .copyWith(color: scheme.onSurfaceVariant),
                           ),
@@ -349,7 +352,7 @@ class PostTile extends StatelessWidget {
                     ],
                   ),
                   if (showSubPosts) ...[
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     _buildMergedSubPosts(context, scheme),
                   ],
                 ],
@@ -378,8 +381,11 @@ class PostTile extends StatelessWidget {
       child: TiebaRichContent(
         nodes: post.content,
         hideMedia: settings.hideMedia,
-        style: (merged ? AppTextStyle.body : AppTextStyle.subheadline)
-            .of(context)
+        style: context
+            .tuneText(
+              _isMainPost ? AppTextStyle.body : AppTextStyle.subheadline,
+              _isMainPost ? FontCategory.body : FontCategory.reply,
+            )
             .copyWith(color: scheme.onSurface),
         onLinkTap: onLinkTap,
         onAtTap: onAtTap,
@@ -513,28 +519,28 @@ class PostTile extends StatelessWidget {
             children: [
               Text(
                 '赞',
-                style: AppTextStyle.footnote.of(context).copyWith(color: color),
+                style: AppTextStyle.caption1.of(context).copyWith(color: color),
               ),
               if (post.agree.displayCount > 0) ...[
                 const SizedBox(width: 4),
                 CountRoll(
                   text: formatCount(post.agree.displayCount),
-                  style: AppTextStyle.footnote
+                  style: AppTextStyle.caption1
                       .of(context)
                       .copyWith(color: color),
                 ),
               ],
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
               if (context.disableAnimations)
                 GlyphIcon(
                   FrostedGlyphs.thumbUp,
-                  size: 17,
+                  size: 16,
                   color: color,
                   fill: post.agree.isAgreed ? 1 : 0,
                 )
               else
                 IconTheme(
-                  data: IconThemeData(size: 17, color: color),
+                  data: IconThemeData(size: 16, color: color),
                   child: AnimatedGlyph(
                     glyph: FrostedGlyphs.thumbUp,
                     filled: post.agree.isAgreed,
@@ -555,10 +561,10 @@ class PostTile extends StatelessWidget {
       child: SizedBox(
         width: double.infinity,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Text(
             '查看全部 $_subPostTotal 条回复',
-            style: AppTextStyle.subheadline
+            style: AppTextStyle.footnote
                 .of(context)
                 .copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
           ),
@@ -602,8 +608,8 @@ class _SubPostPreviewLine extends StatelessWidget {
     final showUsername = context.select<FrostedSettings, bool>(
       (s) => s.showBothUsernameAndNickname,
     );
-    final style = AppTextStyle.subheadline
-        .of(context)
+    final style = context
+        .tuneText(AppTextStyle.subheadline, FontCategory.subpost)
         .copyWith(color: scheme.onSurface);
     final emoSize = (style.fontSize ?? 15.0) * 1.25;
 
@@ -655,9 +661,9 @@ class _SubPostPreviewLine extends StatelessWidget {
         children: [
           TextSpan(
             text: sub.author.displayName,
-            style: AppTextStyle.subheadline
-                .of(context)
-                .copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
+            style: context
+                .tuneText(AppTextStyle.subheadline, FontCategory.author)
+                .copyWith(color: scheme.primary),
           ),
           if (showUsername && sub.author.atUserName.isNotEmpty)
             TextSpan(
