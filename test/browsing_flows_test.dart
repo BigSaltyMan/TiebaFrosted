@@ -133,7 +133,111 @@ class _Repo extends Fake implements TiebaRepo {
       SearchSugResult(suggestions: ['联想：$keyword']);
 }
 
+class _NavigationRepo extends _Repo {
+  final pages = <int>[];
+  @override
+  Future<ThreadPageResult> getThreadPage({
+    required int threadId,
+    int page = 1,
+    int postId = 0,
+    bool seeLz = false,
+    int sortType = 0,
+    bool back = false,
+    int forumId = 0,
+    int lastPid = 0,
+    bool mark = false,
+    int jumpFloorNum = 0,
+  }) async {
+    pages.add(page);
+    final floors = switch (page) {
+      1 => [1, 2],
+      2 => [310, 312],
+      _ => [320, 325],
+    };
+    return ThreadPageResult(
+      thread: TiebaThread(id: threadId),
+      forum: const TiebaForum(),
+      page: TiebaPageInfo(currentPage: page, totalPage: 3),
+      firstFloorPost: const TiebaPost(id: 1, floor: 1),
+      posts: [for (final floor in floors) TiebaPost(id: floor, floor: floor)],
+    );
+  }
+
+  @override
+  Future<SubPostsPageResult> getSubPosts({
+    required int threadId,
+    required int postId,
+    int subPostId = 0,
+    int page = 1,
+    int forumId = 0,
+  }) async {
+    return SubPostsPageResult(
+      page: const TiebaPageInfo(currentPage: 2, totalPage: 2),
+      post: const TiebaPost(id: 320, floor: 320),
+      subPosts: List.generate(
+        30,
+        (i) => TiebaSubPost(
+          id: 1000 + i,
+          author: TiebaUser(name: '吧友$i'),
+        ),
+      ),
+    );
+  }
+}
+
 void main() {
+  testWidgets('缺失楼层跨页选最近可见楼层', (tester) async {
+    final repo = _NavigationRepo();
+    await tester.pumpWidget(
+      await _buildHost(const ThreadPage(threadId: 1), repo),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 / 3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('跳到指定楼层'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText), '318');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 3'), findsOneWidget);
+    expect(find.byKey(const ValueKey('post-320')), findsOneWidget);
+  });
+  testWidgets('深链会打开并滚动到原本在屏幕外的楼中楼', (tester) async {
+    await tester.pumpWidget(
+      await _buildHost(
+        const ThreadPage(
+          threadId: 1,
+          initialPostId: 320,
+          initialSubPostId: 1028,
+        ),
+        _NavigationRepo(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('320楼的回复'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('sub-1028')).hitTestable(),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+  testWidgets('目标楼中楼不存在时留在所属楼层', (tester) async {
+    await tester.pumpWidget(
+      await _buildHost(
+        const ThreadPage(
+          threadId: 1,
+          initialPostId: 320,
+          initialSubPostId: 9999,
+        ),
+        _NavigationRepo(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 3'), findsOneWidget);
+    expect(find.byKey(const ValueKey('post-320')), findsOneWidget);
+    expect(find.text('320楼的回复'), findsNothing);
+  });
   testWidgets('滚动长帖后历史保存可见楼层的帖子 ID', (tester) async {
     await tester.pumpWidget(
       await _buildHost(const ThreadPage(threadId: 1), _Repo()),

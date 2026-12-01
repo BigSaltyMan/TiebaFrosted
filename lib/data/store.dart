@@ -30,6 +30,19 @@ class FrostedStore extends ChangeNotifier {
   /// 最近进过的吧，首页「经过贴吧」横滑条用。进吧写入后自动刷新。
   List<HistoryRecord> get visitedForums => List.unmodifiable(_visitedForums);
 
+  String get _hiddenKey => 'hidden_recommendations_${activeUid ?? "guest"}';
+  Set<String> get hiddenRecommendations =>
+      (prefs.getStringList(_hiddenKey) ?? const <String>[]).toSet();
+
+  Future<void> setRecommendationHidden(int id, bool hidden) async {
+    final ids = hiddenRecommendations;
+    final changed = hidden ? ids.add('$id') : ids.remove('$id');
+    if (!changed) return;
+    final write = prefs.setStringList(_hiddenKey, ids.toList());
+    notifyListeners();
+    if (!await write) throw StateError('保存隐藏记录失败');
+  }
+
   AccountRecord? get currentAccount {
     if (_activeUid == null || _activeUid!.isEmpty) return null;
     for (final acc in _accounts) {

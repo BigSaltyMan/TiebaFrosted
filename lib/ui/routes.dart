@@ -132,6 +132,7 @@ Future<void> openSubPosts(
   int subPostId = 0,
   String tbs = '',
   TiebaPost? initialPost,
+  SubPostsPageResult? initialResult,
 }) => pushPage(
   context,
   SubPostsPage(
@@ -143,6 +144,7 @@ Future<void> openSubPosts(
     subPostId: subPostId,
     tbs: tbs,
     initialPost: initialPost,
+    initialResult: initialResult,
   ),
 );
 
@@ -406,8 +408,9 @@ Future<void> openExternalUrl(BuildContext context, String url) async {
 /// 帖子卡片长按快捷操作菜单。返回 true 表示列表里的这条帖子已被删除。
 Future<bool> showThreadContextMenu(
   BuildContext context,
-  TiebaThread thread,
-) async {
+  TiebaThread thread, {
+  bool recommendation = false,
+}) async {
   final store = context.read<FrostedStore>();
   final repo = context.read<TiebaRepo>();
   final myUid = int.tryParse(store.uid) ?? 0;
@@ -415,6 +418,8 @@ Future<bool> showThreadContextMenu(
       myUid > 0 &&
       (thread.authorId == myUid || thread.author.id == myUid);
   final choices = <FrostedChoice<String>>[
+    if (recommendation && thread.effectiveId > 0)
+      const FrostedChoice(value: 'hide', label: '隐藏这条帖子'),
     const FrostedChoice(value: 'copy_text', label: '复制'),
     const FrostedChoice(value: 'copy_link', label: '复制帖子链接'),
     const FrostedChoice(value: 'share', label: '分享帖子'),
@@ -448,6 +453,32 @@ Future<bool> showThreadContextMenu(
   if (picked == null || !context.mounted) return false;
   final url = 'https://tieba.baidu.com/p/${thread.effectiveId}';
   switch (picked) {
+    case 'hide':
+      final banner = BannerHost.maybeOf(context);
+      final account = store.activeUid;
+      try {
+        await store.setRecommendationHidden(thread.effectiveId, true);
+        if (banner != null && banner.mounted) {
+          banner.show(
+            '已隐藏这条帖子 · 点此撤销',
+            level: BannerLevel.info,
+            onTap: () async {
+              if (account != store.activeUid) return;
+              try {
+                await store.setRecommendationHidden(thread.effectiveId, false);
+              } on Object catch (e) {
+                if (banner.mounted) {
+                  banner.show(cleanError(e), level: BannerLevel.error);
+                }
+              }
+            },
+          );
+        }
+      } on Object catch (e) {
+        if (banner != null && banner.mounted) {
+          banner.show(cleanError(e), level: BannerLevel.error);
+        }
+      }
     case 'copy_text':
       await showCopyTextDialog(
         context,

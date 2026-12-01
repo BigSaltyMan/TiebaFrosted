@@ -26,6 +26,36 @@ String cleanError(Object error) {
   return s;
 }
 
+/// 向后逐屏布局懒加载列表，再把目标对齐到顶栏下方。
+Future<void> revealLazyReply(
+  ScrollController scroll,
+  GlobalKey key, {
+  required bool Function() active,
+}) async {
+  while (active() && scroll.hasClients) {
+    WidgetsBinding.instance.scheduleFrame();
+    await WidgetsBinding.instance.endOfFrame;
+    if (!active() || !scroll.hasClients) return;
+    final target = key.currentContext;
+    if (target != null && target.mounted) {
+      await Scrollable.ensureVisible(
+        target,
+        alignment: 0.18,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
+    final pos = scroll.position;
+    final next = (scroll.offset + pos.viewportDimension * 0.85).clamp(
+      0.0,
+      pos.maxScrollExtent,
+    );
+    if (next <= scroll.offset + 0.5) return;
+    scroll.jumpTo(next);
+  }
+}
+
 void showFrostedToast(
   BuildContext context,
   String message, {

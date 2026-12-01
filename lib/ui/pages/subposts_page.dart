@@ -30,6 +30,7 @@ class SubPostsPage extends StatefulWidget {
     this.subPostId = 0,
     this.tbs = '',
     this.initialPost,
+    this.initialResult,
   });
 
   final int threadId;
@@ -40,6 +41,7 @@ class SubPostsPage extends StatefulWidget {
   final int subPostId;
   final String tbs;
   final TiebaPost? initialPost;
+  final SubPostsPageResult? initialResult;
 
   @override
   State<SubPostsPage> createState() => _SubPostsPageState();
@@ -63,6 +65,10 @@ class _SubPostsPageState extends State<SubPostsPage> {
   String? _loadMoreError;
 
   TiebaSubPost? _replyTarget;
+  final _targetKey = GlobalKey();
+  bool _locating = false;
+  bool _highlight = false;
+  Timer? _highlightTimer;
 
   @override
   void initState() {
@@ -71,12 +77,13 @@ class _SubPostsPageState extends State<SubPostsPage> {
     _tbs = widget.tbs;
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_load(refresh: true));
+      if (mounted) unawaited(_load(refresh: true, initial: true));
     });
   }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
     _scroll.dispose();
     _input.dispose();
     super.dispose();
@@ -87,14 +94,14 @@ class _SubPostsPageState extends State<SubPostsPage> {
   bool get _hasMore => _pageInfo.hasMoreAfter(_page);
 
   void _onScroll() {
-    if (!_scroll.hasClients) return;
+    if (_locating || !_scroll.hasClients) return;
     if (_scroll.offset < _scroll.position.maxScrollExtent - 300) return;
     if (_loading || _loadingMore || _loadMoreError != null) return;
     if (!_hasMore) return;
     unawaited(_load(refresh: false));
   }
 
-  Future<void> _load({required bool refresh}) async {
+  Future<void> _load({required bool refresh, bool initial = false}) async {
     if (refresh) {
       setState(() {
         _loading = _subPosts.isEmpty;
@@ -110,13 +117,15 @@ class _SubPostsPageState extends State<SubPostsPage> {
 
     try {
       final nextPage = refresh ? 1 : _page + 1;
-      final res = await context.read<TiebaRepo>().getSubPosts(
-        threadId: widget.threadId,
-        postId: widget.postId,
-        subPostId: refresh ? widget.subPostId : 0,
-        page: nextPage,
-        forumId: widget.forumId,
-      );
+      final res =
+          (initial ? widget.initialResult : null) ??
+          await context.read<TiebaRepo>().getSubPosts(
+            threadId: widget.threadId,
+            postId: widget.postId,
+            subPostId: initial ? widget.subPostId : 0,
+            page: nextPage,
+            forumId: widget.forumId,
+          );
       if (!mounted) return;
       setState(() {
         if (res.post != null) _parentPost = res.post;
@@ -140,6 +149,27 @@ class _SubPostsPageState extends State<SubPostsPage> {
         _loading = false;
         _loadingMore = false;
       });
+      if (initial &&
+          widget.subPostId > 0 &&
+          _subPosts.any((s) => s.id == widget.subPostId)) {
+        _locating = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+          await revealLazyReply(
+            _scroll,
+            _targetKey,
+            active: () => mounted && _locating,
+          );
+          if (!mounted) return;
+          setState(() {
+            _locating = false;
+            _highlight = true;
+          });
+          _highlightTimer = Timer(const Duration(seconds: 2), () {
+            if (mounted) setState(() => _highlight = false);
+          });
+        });
+      }
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
@@ -386,7 +416,7 @@ class _SubPostsPageState extends State<SubPostsPage> {
                                 SizedBox(height: merged ? 16 : 8),
                             itemBuilder: (context, i) {
                               final sub = _subPosts[i];
-                              return SubPostTile(
+                              final tile = SubPostTile(
                                 key: ValueKey('sub-${sub.id}'),
                                 subPost: sub,
                                 lzUserId: widget.lzUserId,
@@ -413,6 +443,15 @@ class _SubPostsPageState extends State<SubPostsPage> {
                                   images: imgs,
                                   initialIndex: idx,
                                 ),
+                              );
+                              if (sub.id != widget.subPostId) return tile;
+                              return AnimatedContainer(
+                                key: _targetKey,
+                                duration: const Duration(milliseconds: 180),
+                                color: _highlight
+                                    ? scheme.primary.withValues(alpha: 0.15)
+                                    : const Color(0x00000000),
+                                child: tile,
                               );
                             },
                           ),

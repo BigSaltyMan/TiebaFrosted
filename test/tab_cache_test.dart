@@ -199,6 +199,16 @@ void main() {
         await tester.tap(find.text('动态'));
         await tester.pumpAndSettle();
         expect(find.text('本地快照推荐帖'), findsOneWidget);
+        await tester.longPress(find.text('本地快照推荐帖'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('隐藏这条帖子'));
+        await tester.pumpAndSettle();
+        expect(find.text('本地快照推荐帖'), findsNothing);
+        expect(store.hiddenRecommendations, contains('501'));
+        await tester.tap(find.text('已隐藏这条帖子 · 点此撤销'));
+        await tester.pumpAndSettle();
+        expect(find.text('本地快照推荐帖'), findsOneWidget);
+        expect(store.hiddenRecommendations, isNot(contains('501')));
 
         await tester.tap(find.text('消息'));
         await tester.pumpAndSettle();
