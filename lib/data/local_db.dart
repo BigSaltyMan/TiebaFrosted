@@ -152,6 +152,8 @@ class HistoryRecord {
     this.avatar = '',
     this.extra = '',
     required this.timestamp,
+    this.postId = 0,
+    this.floor = 0,
   });
 
   final int type;
@@ -161,6 +163,8 @@ class HistoryRecord {
   final String avatar;
   final String extra;
   final int timestamp;
+  final int postId;
+  final int floor;
 
   Map<String, Object?> toMap() => {
     'type': type,
@@ -170,6 +174,8 @@ class HistoryRecord {
     'avatar': avatar,
     'extra': extra,
     'timestamp': timestamp,
+    'post_id': postId,
+    'floor': floor,
   };
 
   factory HistoryRecord.fromMap(Map<String, Object?> m) => HistoryRecord(
@@ -179,6 +185,8 @@ class HistoryRecord {
     subtitle: (m['subtitle'] ?? '').toString(),
     avatar: (m['avatar'] ?? '').toString(),
     extra: (m['extra'] ?? '').toString(),
+    postId: (m['post_id'] as num?)?.toInt() ?? 0,
+    floor: (m['floor'] as num?)?.toInt() ?? 0,
     timestamp: (m['timestamp'] as num?)?.toInt() ?? 0,
   );
 
@@ -237,7 +245,17 @@ class LocalDb {
     final path = p.join(dir, 'tieba_frosted.db');
     final db = await openDatabase(
       path,
-      version: 1,
+      version: 2,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            'ALTER TABLE history ADD COLUMN post_id INTEGER NOT NULL DEFAULT 0',
+          );
+          await db.execute(
+            'ALTER TABLE history ADD COLUMN floor INTEGER NOT NULL DEFAULT 0',
+          );
+        }
+      },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE accounts (
@@ -281,6 +299,8 @@ class LocalDb {
             avatar TEXT NOT NULL DEFAULT '',
             extra TEXT NOT NULL DEFAULT '',
             timestamp INTEGER NOT NULL,
+            post_id INTEGER NOT NULL DEFAULT 0,
+            floor INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (type, item_id)
           )
         ''');
@@ -447,17 +467,51 @@ class LocalDb {
 
   Future<void> upsertHistory(HistoryRecord record) async {
     if (_isMemory) {
-      _memHistory.removeWhere(
+      final index = _memHistory.indexWhere(
         (h) => h.type == record.type && h.itemId == record.itemId,
       );
-      _memHistory.insert(0, record);
+      final data = record.toMap();
+      if (index >= 0) {
+        final old = _memHistory.removeAt(index);
+        data['post_id'] = old.postId;
+        data['floor'] = old.floor;
+      }
+      _memHistory.insert(0, HistoryRecord.fromMap(data));
       if (_memHistory.length > 300) _memHistory.removeLast();
       return;
     }
-    await _db!.insert(
+    await _db!.transaction((txn) async {
+      final data = record.toMap()
+        ..remove('post_id')
+        ..remove('floor');
+      final count = await txn.update(
+        'history',
+        data,
+        where: 'type = ? AND item_id = ?',
+        whereArgs: [record.type, record.itemId],
+      );
+      if (count == 0) await txn.insert('history', record.toMap());
+    });
+  }
+
+  Future<void> saveReadingPosition(int threadId, int postId, int floor) async {
+    final id = threadId.toString();
+    final values = {'post_id': postId, 'floor': floor};
+    if (_isMemory) {
+      final i = _memHistory.indexWhere((h) => h.type == 2 && h.itemId == id);
+      if (i >= 0) {
+        _memHistory[i] = HistoryRecord.fromMap({
+          ..._memHistory[i].toMap(),
+          ...values,
+        });
+      }
+      return;
+    }
+    await _db!.update(
       'history',
-      record.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      values,
+      where: 'type = 2 AND item_id = ?',
+      whereArgs: [id],
     );
   }
 

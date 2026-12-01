@@ -103,7 +103,7 @@ void main() {
     });
 
     testWidgets(
-      'first switch across 4 tabs uses cache with 0 reloads; double-tap refreshes 首页/动态/消息',
+      '切页保留快照，只有消息自动查新；双击刷新首页、动态和消息',
       (tester) async {
         TabSnapshotCache.instance.configureForTesting(() async => null);
         SharedPreferences.setMockInitialValues({});
@@ -194,7 +194,7 @@ void main() {
           find.byType(FeedPage, skipOffstage: false),
         );
 
-        // 依次首次切换到 动态 -> 消息 -> 我的：全部命中本地快照，0 次网络重载
+        // 动态与我的恢复快照，消息查新后以服务器列表为准。
         expect(find.text('缓存测试吧'), findsOneWidget);
         await tester.tap(find.text('动态'));
         await tester.pumpAndSettle();
@@ -202,7 +202,7 @@ void main() {
 
         await tester.tap(find.text('消息'));
         await tester.pumpAndSettle();
-        expect(find.text('本地快照消息内容'), findsOneWidget);
+        expect(find.text('暂无新消息'), findsOneWidget);
 
         await tester.tap(find.text('我的'));
         await tester.pumpAndSettle();
@@ -224,7 +224,9 @@ void main() {
           isTrue,
           reason: '切换底栏不得重建 FeedPage State',
         );
-        expect(requestedPaths, isEmpty);
+        expect(requestedPaths, hasLength(1));
+        expect(requestedPaths.single, contains('replyme'));
+        requestedPaths.clear();
 
         // 双击底栏「消息」-> 触发手动刷新
         await tester.tap(find.text('消息'));

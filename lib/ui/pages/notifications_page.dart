@@ -20,9 +20,11 @@ import '../widgets/segmented_capsule.dart';
 
 /// 消息通知中心：回复我的 / @我的。
 ///
-/// 两个分栏各自保活并接入本地快照缓存，首次切换不重载，支持下拉与底栏双击回顶刷新。
+/// 两个分栏各自保留阅读位置，进入时先显示缓存，再检查新消息。
 class NotificationsPage extends StatefulWidget {
-  const NotificationsPage({super.key});
+  const NotificationsPage({super.key, this.active = true});
+
+  final bool active;
 
   @override
   State<NotificationsPage> createState() => _NotificationsPageState();
@@ -36,6 +38,10 @@ class _NotifyTabState {
   bool hasMore = false;
   bool loadedOnce = false;
   int page = 1;
+  int request = 0;
+  bool checking = false;
+  ({List<NotificationItem> items, bool hasMore})? pending;
+  int newCount = 0;
   String? error;
 
   void dispose() => scroll.dispose();
@@ -59,10 +65,20 @@ class _NotificationsPageState extends State<NotificationsPage> {
       _chrome = context.read<ChromeController>();
       _lastNotifyRefresh = _chrome!.notificationsRefreshCount;
       _chrome!.addListener(_onChromeChange);
-      if (context.read<FrostedStore>().isLoggedIn) {
+      if (widget.active && context.read<FrostedStore>().isLoggedIn) {
         unawaited(_restoreOrLoad(0));
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(NotificationsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active &&
+        !oldWidget.active &&
+        context.read<FrostedStore>().isLoggedIn) {
+      unawaited(_restoreOrLoad(_tab));
+    }
   }
 
   @override
@@ -103,23 +119,19 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
   Future<void> _restoreOrLoad(int tab) async {
     final st = _states[tab];
-    if (st.loadedOnce) return;
-    final repo = context.read<TiebaRepo>();
-    if (!repo.isLoggedIn) {
-      if (mounted) {
-        setState(() {
-          st.items = [];
-          st.loading = false;
-          st.loadedOnce = true;
-        });
-      }
+    if (st.checking) return;
+    if (st.loadedOnce) {
+      await _load(tab, refresh: true, background: true);
       return;
     }
+    st.checking = true;
+    final request = ++st.request;
     final cached = await TabSnapshotCache.instance.readNotifications(
       _accountKey,
       tab: tab,
     );
-    if (!mounted) return;
+    if (!mounted || request != st.request) return;
+    st.checking = false;
     if (cached != null) {
       setState(() {
         st.items = cached.items;
@@ -128,12 +140,15 @@ class _NotificationsPageState extends State<NotificationsPage> {
         st.error = null;
         st.loadedOnce = true;
       });
-      return;
     }
-    await _load(tab, refresh: true);
+    await _load(tab, refresh: true, background: true);
   }
 
-  Future<void> _load(int tab, {required bool refresh}) async {
+  Future<void> _load(
+    int tab, {
+    required bool refresh,
+    bool background = false,
+  }) async {
     final st = _states[tab];
     final repo = context.read<TiebaRepo>();
     if (!repo.isLoggedIn) {
@@ -144,9 +159,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
       });
       return;
     }
+    if (!refresh && st.checking) return;
+    final request = ++st.request;
+    st.checking = true;
     if (refresh) {
       setState(() {
         st.loading = st.items.isEmpty;
+        st.loadingMore = false;
         st.error = null;
       });
     } else {
@@ -157,25 +176,41 @@ class _NotificationsPageState extends State<NotificationsPage> {
       final res = tab == 0
           ? await repo.getReplyMe(page: nextPage)
           : await repo.getAtMe(page: nextPage);
-      if (!mounted) return;
+      if (!mounted || request != st.request) return;
+      final reading =
+          background && st.scroll.hasClients && st.scroll.offset > 1;
+      final known = st.items.map(_identity).toSet();
+      final newCount = reading
+          ? res.items.where((item) => !known.contains(_identity(item))).length
+          : 0;
       setState(() {
-        st.items = refresh ? res.items : [...st.items, ...res.items];
-        st.page = nextPage;
-        st.hasMore = res.hasMore;
+        if (reading) {
+          st.pending = newCount > 0 ? res : null;
+          st.newCount = newCount;
+        } else {
+          if (refresh) st.pending = null;
+          st.items = refresh ? res.items : [...st.items, ...res.items];
+          st.page = nextPage;
+          st.hasMore = res.hasMore;
+        }
         st.loading = false;
         st.loadingMore = false;
+        st.checking = false;
         st.loadedOnce = true;
       });
-      unawaited(
-        TabSnapshotCache.instance.saveNotifications(
-          _accountKey,
-          tab: tab,
-          items: st.items,
-          hasMore: st.hasMore,
-        ),
-      );
+      if (refresh) {
+        unawaited(
+          TabSnapshotCache.instance.saveNotifications(
+            _accountKey,
+            tab: tab,
+            items: res.items,
+            hasMore: res.hasMore,
+          ),
+        );
+      }
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != st.request) return;
+      st.checking = false;
       setState(() {
         st.error = cleanError(e);
         st.loading = false;
@@ -185,11 +220,29 @@ class _NotificationsPageState extends State<NotificationsPage> {
     }
   }
 
+  (int, int, int, int) _identity(NotificationItem n) =>
+      (n.threadId, n.postId, n.time, n.userId);
+
+  void _showPending(_NotifyTabState st) {
+    final pending = st.pending;
+    if (pending == null) return;
+    ++st.request;
+    setState(() {
+      st.items = pending.items;
+      st.hasMore = pending.hasMore;
+      st.page = 1;
+      st.pending = null;
+      st.loadingMore = false;
+      st.checking = false;
+    });
+    if (st.scroll.hasClients) st.scroll.jumpTo(0);
+  }
+
   void _switchTab(int next) {
     if (next == _tab) return;
     setState(() => _tab = next);
     context.read<ChromeController>().setHidden(false);
-    if (!_states[next].loadedOnce && context.read<FrostedStore>().isLoggedIn) {
+    if (context.read<FrostedStore>().isLoggedIn) {
       unawaited(_restoreOrLoad(next));
     }
   }
@@ -237,7 +290,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
         icon: FrostedGlyphs.bell,
       );
     }
-    return ListView.separated(
+    final list = ListView.separated(
       controller: st.scroll,
       padding: EdgeInsets.fromLTRB(14, top + 8, 14, bottom),
       itemCount: st.items.length + (st.loadingMore ? 1 : 0),
@@ -261,6 +314,23 @@ class _NotificationsPageState extends State<NotificationsPage> {
           ),
         );
       },
+    );
+    return Stack(
+      children: [
+        Positioned.fill(child: list),
+        if (st.pending != null)
+          Positioned(
+            top: top + 4,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: FilledButton(
+                onPressed: () => _showPending(st),
+                child: Text('有 ${st.newCount} 条新消息 · 查看'),
+              ),
+            ),
+          ),
+      ],
     );
   }
 

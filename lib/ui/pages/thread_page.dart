@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -7,6 +8,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/html_text.dart';
+import '../../data/local_db.dart';
 import '../../data/models.dart';
 import '../../data/native_channels.dart';
 import '../../data/repo.dart';
@@ -60,6 +62,12 @@ class ThreadPage extends StatefulWidget {
 
 class _ThreadPageState extends State<ThreadPage> {
   final ScrollController _scroll = ScrollController();
+  final GlobalKey _floorListKey = GlobalKey();
+  bool _positionScheduled = false;
+  int _lastReadPost = 0;
+  int _lastReadFloor = 0;
+  Timer? _savePositionTimer;
+  late final LocalDb _historyDb;
   final GlobalKey _repliesKey = GlobalKey();
   final GlobalKey _jumpPostKey = GlobalKey();
 
@@ -108,6 +116,7 @@ class _ThreadPageState extends State<ThreadPage> {
       forumName: widget.forumName,
     );
     _forum = TiebaForum(id: widget.forumId, name: widget.forumName);
+    _historyDb = context.read<LocalDb>();
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initialLoad());
@@ -245,6 +254,7 @@ class _ThreadPageState extends State<ThreadPage> {
 
   @override
   void dispose() {
+    _flushReadingPosition();
     _scroll.dispose();
     super.dispose();
   }
@@ -256,7 +266,63 @@ class _ThreadPageState extends State<ThreadPage> {
   bool get _hasMoreInDirection =>
       _isDesc ? _currentPage > 1 : _pageInfo.hasMoreAfter(_currentPage);
 
+  void _flushReadingPosition() {
+    if (_savePositionTimer == null) return;
+    _savePositionTimer!.cancel();
+    _saveReadingPosition();
+  }
+
+  void _saveReadingPosition() {
+    _savePositionTimer = null;
+    unawaited(
+      _historyDb.saveReadingPosition(
+        widget.threadId,
+        _lastReadPost,
+        _lastReadFloor,
+      ),
+    );
+  }
+
+  void _scheduleReadingPosition() {
+    if (_positionScheduled) return;
+    _positionScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _positionScheduled = false;
+      if (!mounted || !_scroll.hasClients) return;
+      final list = _floorListKey.currentContext?.findRenderObject();
+      if (list is! RenderSliverMultiBoxAdaptor) return;
+      // 只检查已经构建的楼层。奇数下标是楼层之间的间隔。
+      final top = pageTopInset(context);
+      for (
+        var child = list.firstChild;
+        child != null;
+        child = list.childAfter(child)
+      ) {
+        final index = list.indexOf(child);
+        if (index.isOdd || !child.hasSize || index ~/ 2 >= _posts.length) {
+          continue;
+        }
+        final y = child.localToGlobal(Offset.zero).dy;
+        if (y > MediaQuery.sizeOf(context).height - pageBottomInset(context)) {
+          break;
+        }
+        if (y + child.size.height <= top) continue;
+        final post = _posts[index ~/ 2];
+        if (post.id > 0 && post.floor > 0 && post.id != _lastReadPost) {
+          _lastReadPost = post.id;
+          _lastReadFloor = post.floor;
+          _savePositionTimer ??= Timer(
+            const Duration(milliseconds: 250),
+            _saveReadingPosition,
+          );
+        }
+        break;
+      }
+    });
+  }
+
   void _onScroll() {
+    _scheduleReadingPosition();
     if (!_scroll.hasClients) return;
     if (_scroll.offset < _scroll.position.maxScrollExtent - 360) return;
     if (_loading || _loadingMore || _loadMoreError != null) return;
@@ -892,44 +958,49 @@ class _ThreadPageState extends State<ThreadPage> {
         ? '$_effectiveForumName吧'
         : '帖子详情';
 
-    return FrostedPage(
-      title: title,
-      centerTitle: true,
-      hidden: _barHidden,
-      footHidden: _barHidden,
-      titleWidget: _ForumTitlePill(
-        forumName: _effectiveForumName,
-        avatar: _effectiveForumAvatar,
-        fallback: title,
-        onTap: _effectiveForumName.isEmpty
-            ? null
-            : () => openForum(
-                context,
-                _effectiveForumName,
-                initialAvatar: _effectiveForumAvatar,
-              ),
-      ),
-      // 收藏 / 只看楼主 / 更多 已下移到回复区那一行；「隐藏回复」时回复区整块不渲染，
-      // 动作仍留在顶栏，否则帖内就没有入口了。
-      actions: settings.hideReply ? _threadActions(scheme) : const [],
-      foot: _BottomReplyBar(
-        replyCount: _thread.replyNum,
-        currentPage: _currentPage,
-        totalPage: _pageInfo.effectiveTotalPage,
-        onReplyTap: () => _openReplyEditor(),
-        onPageTap: _showThreadActions,
-      ),
-      body: ChromeScrollListener(
-        enabled: settings.autoHideBars,
-        onHiddenChanged: (hidden) {
-          if (mounted && hidden != _barHidden) {
-            setState(() => _barHidden = hidden);
-          }
-        },
-        child: FrostedRefresh(
-          topInset: pageTopInset(context),
-          onRefresh: () => _load(page: 1, reset: true),
-          child: _buildBody(context, scheme, settings),
+    return PopScope<void>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _flushReadingPosition();
+      },
+      child: FrostedPage(
+        title: title,
+        centerTitle: true,
+        hidden: _barHidden,
+        footHidden: _barHidden,
+        titleWidget: _ForumTitlePill(
+          forumName: _effectiveForumName,
+          avatar: _effectiveForumAvatar,
+          fallback: title,
+          onTap: _effectiveForumName.isEmpty
+              ? null
+              : () => openForum(
+                  context,
+                  _effectiveForumName,
+                  initialAvatar: _effectiveForumAvatar,
+                ),
+        ),
+        // 收藏 / 只看楼主 / 更多 已下移到回复区那一行；「隐藏回复」时回复区整块不渲染，
+        // 动作仍留在顶栏，否则帖内就没有入口了。
+        actions: settings.hideReply ? _threadActions(scheme) : const [],
+        foot: _BottomReplyBar(
+          replyCount: _thread.replyNum,
+          currentPage: _currentPage,
+          totalPage: _pageInfo.effectiveTotalPage,
+          onReplyTap: () => _openReplyEditor(),
+          onPageTap: _showThreadActions,
+        ),
+        body: ChromeScrollListener(
+          enabled: settings.autoHideBars,
+          onHiddenChanged: (hidden) {
+            if (mounted && hidden != _barHidden) {
+              setState(() => _barHidden = hidden);
+            }
+          },
+          child: FrostedRefresh(
+            topInset: pageTopInset(context),
+            onRefresh: () => _load(page: 1, reset: true),
+            child: _buildBody(context, scheme, settings),
+          ),
         ),
       ),
     );
@@ -1088,6 +1159,7 @@ class _ThreadPageState extends State<ThreadPage> {
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               sliver: SliverList.separated(
+                key: _floorListKey,
                 itemCount: _posts.length,
                 separatorBuilder: (_, _) => SizedBox(
                   height: settings.commentStyle == CommentStyle.merged

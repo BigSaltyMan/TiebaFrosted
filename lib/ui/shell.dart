@@ -23,7 +23,7 @@ import 'widgets/remote_image.dart';
 
 /// 应用主壳：四格页面（首页 / 动态 / 消息 / 我的）+ Prism 液态玻璃悬浮底栏。
 ///
-/// 四格页面常驻 IndexedStack 保活（首次切换不触发重载），
+/// 四格页面常驻 IndexedStack，切页时保留原有状态，
 /// 「首页」「动态」「消息」支持双击底栏图标回顶并手动刷新。
 /// 四格的先后由「设置 → 底栏项目排序」决定，选中态按 [DockTab] 身份跟踪，
 /// 因此重排后当前页不会跳到别的格子上。
@@ -210,6 +210,7 @@ class _FrostedShellState extends State<FrostedShell> {
     DockTab.feed => FeedPage(key: ValueKey('feed-$accountKey')),
     DockTab.notifications => NotificationsPage(
       key: ValueKey('msg-$accountKey'),
+      active: _currentTab == DockTab.notifications,
     ),
     DockTab.me => MePage(key: ValueKey('me-$accountKey')),
   };

@@ -92,6 +92,19 @@ Finder _title(String text) => find.textContaining(text, findRichText: true);
 
 void main() {
   group('LocalDb 浏览历史搜索', () {
+    test('重新访问保留阅读楼层，删除历史也删除进度', () async {
+      final db = await _seededDb();
+      final history = (await db.getHistory(keyword: 'Flutter')).single;
+      await db.saveReadingPosition(102, 9876, 42);
+      await db.upsertHistory(history);
+      final updated = (await db.getHistory(keyword: 'Flutter')).single;
+      expect((updated.postId, updated.floor), (9876, 42));
+      await db.deleteHistory(2, '102');
+      await db.saveReadingPosition(102, 9999, 43);
+      await db.upsertHistory(history);
+      expect((await db.getHistory(keyword: 'Flutter')).single.floor, 0);
+    });
+
     test('按标题 / 副标题 / 吧名匹配，忽略大小写，并尊重分类过滤', () async {
       final db = await _seededDb();
 
