@@ -14,6 +14,27 @@ enum LiquidGlassLevel { off, standard, ultra }
 /// 帖子详情页评论区的楼层排版：卡片（每层一张卡）或融合（铺在页面上）。
 enum CommentStyle { card, merged }
 
+/// 通知中心的自动检查频率（[minutes] 为 0 表示只在打开时拉取）。
+enum NotifyInterval {
+  off(0, '关闭（只在下拉时拉取）'),
+  five(5, '每 5 分钟'),
+  fifteen(15, '每 15 分钟'),
+  thirty(30, '每 30 分钟'),
+  hourly(60, '每小时');
+
+  const NotifyInterval(this.minutes, this.label);
+
+  final int minutes;
+  final String label;
+
+  static NotifyInterval fromMinutes(int? minutes) {
+    for (final value in values) {
+      if (value.minutes == minutes) return value;
+    }
+    return fifteen;
+  }
+}
+
 /// 清透液态玻璃底栏默认参数（0% 磨砂 + 100% 折射）。
 const double defaultDockFrostAmount = 0.0;
 const double defaultDockRefractionAmount = 1.0;
@@ -79,6 +100,13 @@ class FrostedSettings extends ChangeNotifier {
   bool profileTabAvatar = true;
   bool hideReply = false;
   bool hideMedia = false;
+
+  /// 隐藏「动态」页入口：底栏收起动态格，推荐 / 关注 / 热榜信息流整格不再出现。
+  bool hideFeedEntry = false;
+
+  /// 隐藏回帖功能：帖内回复输入条、楼层回复按钮与「回复此楼」菜单全部收起。
+  bool hideReplyComposer = false;
+
   /// 「进吧」页排列：false 为多列网格（原版默认），true 为单列列表。
   bool forumListSingle = false;
 
@@ -100,7 +128,8 @@ class FrostedSettings extends ChangeNotifier {
   /// Android 13+ 的预测性返回手势（跟手预览上一页）；关掉后与旧版一致。
   bool predictiveBack = true;
 
-  /// 启动时停在底栏哪一格：0 首页 / 1 动态 / 2 消息 / 3 我的。
+  /// 启动时停在底栏哪一格（按当前可见顺序）：0 首页 / 1 动态 / 2 消息 / 3 我的。
+  /// 隐藏「动态」入口后格子会前移，取值超出可见格数时退到第一格。
   int startTab = 0;
 
   /// 底栏四格的显示顺序（按 [DockTab] 身份持久化，重排后不会错位）。
@@ -118,6 +147,12 @@ class FrostedSettings extends ChangeNotifier {
   int autoSignHour = 9;
   int autoSignMinute = 0;
   bool okSignUseOfficial = true;
+
+  // 通知：回复 / @提到 的提醒开关、前台横幅与自动检查频率
+  bool notifyReplies = true;
+  bool notifyAt = true;
+  bool notifyBanner = true;
+  NotifyInterval notifyInterval = NotifyInterval.fifteen;
 
   // 自定义与杂项
   int defaultSortType = 0; // 0 按回复时间 / 1 按发帖时间
@@ -173,6 +208,8 @@ class FrostedSettings extends ChangeNotifier {
     profileTabAvatar = _prefs.getBool('profile_tab_avatar') ?? true;
     hideReply = _prefs.getBool('hide_reply') ?? false;
     hideMedia = _prefs.getBool('hide_media') ?? false;
+    hideFeedEntry = _prefs.getBool('hide_feed_entry') ?? false;
+    hideReplyComposer = _prefs.getBool('hide_reply_composer') ?? false;
     forumListSingle = _prefs.getBool('forum_list_single') ?? false;
     final commentIdx =
         _prefs.getInt('comment_style') ?? CommentStyle.card.index;
@@ -197,6 +234,13 @@ class FrostedSettings extends ChangeNotifier {
     autoSignHour = (_prefs.getInt('auto_sign_hour') ?? 9).clamp(0, 23);
     autoSignMinute = (_prefs.getInt('auto_sign_minute') ?? 0).clamp(0, 59);
     okSignUseOfficial = _prefs.getBool('oksign_use_official') ?? true;
+
+    notifyReplies = _prefs.getBool('notify_replies') ?? true;
+    notifyAt = _prefs.getBool('notify_at') ?? true;
+    notifyBanner = _prefs.getBool('notify_banner') ?? true;
+    notifyInterval = NotifyInterval.fromMinutes(
+      _prefs.getInt('notify_interval'),
+    );
 
     defaultSortType = (_prefs.getInt('default_sort_type') ?? 0).clamp(0, 1);
     feedAnchor = _prefs.getString('feed_anchor') ?? '';
@@ -387,6 +431,20 @@ class FrostedSettings extends ChangeNotifier {
     await _prefs.setBool('hide_media', value);
   }
 
+  Future<void> setHideFeedEntry(bool value) async {
+    if (hideFeedEntry == value) return;
+    hideFeedEntry = value;
+    notifyListeners();
+    await _prefs.setBool('hide_feed_entry', value);
+  }
+
+  Future<void> setHideReplyComposer(bool value) async {
+    if (hideReplyComposer == value) return;
+    hideReplyComposer = value;
+    notifyListeners();
+    await _prefs.setBool('hide_reply_composer', value);
+  }
+
   Future<void> setForumListSingle(bool value) async {
     if (forumListSingle == value) return;
     forumListSingle = value;
@@ -457,6 +515,16 @@ class FrostedSettings extends ChangeNotifier {
 
   Future<void> resetDockTabs() => setDockTabs(defaultDockTabOrder);
 
+  /// 实际渲染到底栏的格子：隐藏「动态」入口时把它从顺序里剔掉。
+  ///
+  /// [dockTabs] 仍然保存完整四格顺序，关掉开关后原位置立刻回来。
+  List<DockTab> get visibleDockTabs => hideFeedEntry
+      ? [for (final tab in dockTabs) if (tab != DockTab.feed) tab]
+      : dockTabs;
+
+  /// 底栏是否还留着「动态」这一格。
+  bool get hasFeedEntry => !hideFeedEntry;
+
   Future<void> setDefaultFeedTab(int value) async {
     final next = value.clamp(0, 2);
     if (defaultFeedTab == next) return;
@@ -499,6 +567,34 @@ class FrostedSettings extends ChangeNotifier {
     okSignUseOfficial = value;
     notifyListeners();
     await _prefs.setBool('oksign_use_official', value);
+  }
+
+  Future<void> setNotifyReplies(bool value) async {
+    if (notifyReplies == value) return;
+    notifyReplies = value;
+    notifyListeners();
+    await _prefs.setBool('notify_replies', value);
+  }
+
+  Future<void> setNotifyAt(bool value) async {
+    if (notifyAt == value) return;
+    notifyAt = value;
+    notifyListeners();
+    await _prefs.setBool('notify_at', value);
+  }
+
+  Future<void> setNotifyBanner(bool value) async {
+    if (notifyBanner == value) return;
+    notifyBanner = value;
+    notifyListeners();
+    await _prefs.setBool('notify_banner', value);
+  }
+
+  Future<void> setNotifyInterval(NotifyInterval value) async {
+    if (notifyInterval == value) return;
+    notifyInterval = value;
+    notifyListeners();
+    await _prefs.setInt('notify_interval', value.minutes);
   }
 
   Future<void> setDefaultSortType(int value) async {
