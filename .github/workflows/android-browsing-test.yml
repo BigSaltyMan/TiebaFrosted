@@ -1,0 +1,78 @@
+name: Android browsing verification
+
+on:
+  push:
+    branches: [test/android-browsing-flows]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - name: Install Android build tools
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub --no-fatal-infos lib test
+      - run: flutter test --no-pub --reporter expanded
+      - name: Build test APK
+        run: |
+          sed -i 's/-Xmx8G -XX:MaxMetaspaceSize=4G/-Xmx4G -XX:MaxMetaspaceSize=1G/' android/gradle.properties
+          flutter build apk --debug --no-pub --target-platform android-arm64,android-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TiebaFrosted-browsing-debug
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  android-smoke:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TiebaFrosted-browsing-debug
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install -g app-debug.apk
+            adb shell am start -W -n com.tiebafrosted.app/.MainActivity | tee launch.txt
+            grep -q 'Status: ok' launch.txt
+            for i in $(seq 1 40); do adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 && adb pull /sdcard/window.xml window.xml >/dev/null 2>&1 && grep -Eq '首页|动态|消息|我的' window.xml && break; sleep 2; done
+            grep -Eq '首页|动态|消息|我的' window.xml
+            adb shell pidof com.tiebafrosted.app
+            adb exec-out screencap -p > startup.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-startup-evidence
+          path: |
+            launch.txt
+            window.xml
+            startup.png
+          if-no-files-found: ignore
+          retention-days: 14
