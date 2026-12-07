@@ -121,7 +121,7 @@ class _ThreadPageState extends State<ThreadPage> {
       forumName: widget.forumName,
     );
     _forum = TiebaForum(id: widget.forumId, name: widget.forumName);
-    _historyDb = context.read<LocalDb>();
+    _historyDb = context.read<FrostedStore>().db;
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initialLoad());

@@ -349,7 +349,6 @@ void main() {
         providers: [
           ChangeNotifierProvider<FrostedSettings>.value(value: settings),
           ChangeNotifierProvider<FrostedStore>.value(value: store),
-          Provider<LocalDb>.value(value: db),
           Provider<TiebaRepo>.value(value: repo),
         ],
         child: PrismApp(
