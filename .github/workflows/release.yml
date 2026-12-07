@@ -170,8 +170,13 @@ jobs:
         run: |
           tools="$ANDROID_HOME/build-tools/37.0.0"
           cert_digest() {
-            "$tools/apksigner" verify --print-certs "$1" |
-              sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p'
+            local report
+            report=$("$tools/apksigner" verify --print-certs "$1") || return
+            # Newer apksigner versions can label signers by SDK range.
+            printf '%s\n' "$report" |
+              sed -nE 's/^[[:space:]]*Signer .*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/p' |
+              tr 'A-F' 'a-f' |
+              sort -u
           }
           package_field() {
             local metadata
@@ -188,7 +193,8 @@ jobs:
           code="${version##*+}"
           [[ "$code" =~ ^[0-9]+$ ]]
           for apk in "$ARM64_APK" "$UNIVERSAL_APK"; do
-            require_match "$apk certificate" "$(cert_digest "$apk")" "$EXPECTED_CERT"
+            actual_cert=$(cert_digest "$apk")
+            require_match "$apk certificate" "$actual_cert" "$EXPECTED_CERT"
             require_match "$apk name" "$(package_field "$apk" name)" "com.tiebafrosted.app"
             require_match "$apk versionName" "$(package_field "$apk" versionName)" "${version%%+*}"
             require_match "$apk versionCode" "$(package_field "$apk" versionCode)" "$code"
@@ -202,7 +208,8 @@ jobs:
             digest=$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<< "$baseline")
             curl --fail --silent --show-error --location --retry 3 "$url" -o previous-release.apk
             printf '%s  previous-release.apk\n' "${digest#sha256:}" | sha256sum --check
-            require_match "$UPGRADE_FROM certificate" "$(cert_digest previous-release.apk)" "$EXPECTED_CERT"
+            previous_cert=$(cert_digest previous-release.apk)
+            require_match "$UPGRADE_FROM certificate" "$previous_cert" "$EXPECTED_CERT"
             require_match "$UPGRADE_FROM package" "$(package_field previous-release.apk name)" "com.tiebafrosted.app"
             old_code=$(package_field previous-release.apk versionCode)
             [[ "$old_code" =~ ^[0-9]+$ ]]
