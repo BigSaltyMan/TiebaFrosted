@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -8,6 +8,7 @@ import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/html_text.dart';
+import '../../data/local_db.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
@@ -62,6 +63,12 @@ class ThreadPage extends StatefulWidget {
 
 class _ThreadPageState extends State<ThreadPage> {
   final ScrollController _scroll = ScrollController();
+  final GlobalKey _floorListKey = GlobalKey();
+  bool _positionScheduled = false;
+  int _lastReadPost = 0;
+  int _lastReadFloor = 0;
+  Timer? _savePositionTimer;
+  late final LocalDb _historyDb;
   final GlobalKey _repliesKey = GlobalKey();
   final GlobalKey _jumpPostKey = GlobalKey();
 
@@ -114,6 +121,7 @@ class _ThreadPageState extends State<ThreadPage> {
       forumName: widget.forumName,
     );
     _forum = TiebaForum(id: widget.forumId, name: widget.forumName);
+    _historyDb = context.read<LocalDb>();
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initialLoad());
@@ -126,31 +134,185 @@ class _ThreadPageState extends State<ThreadPage> {
   /// 也不生效，所以先用楼层接口把 pid 解析成楼层号，再按楼层号二分出页码。
   Future<void> _initialLoad() async {
     _seedCommentSort();
-    final postId = widget.initialPostId ?? 0;
-    if (postId <= 0) {
-      // 默认倒序时从最后一页进，直接就是最新回复；正序 / 最热从第一页。
-      var page = 1;
-      if (_sortType == 1) {
-        page = await _resolveLastPage();
-        if (!mounted) return;
-      }
+    final pid = widget.initialPostId ?? 0;
+    final spid = widget.initialSubPostId ?? 0;
+    if (pid <= 0 && spid <= 0) {
+      final page = _sortType == 1 ? await _resolveLastPage() : 1;
+      if (!mounted) return;
       await _load(page: page, reset: true);
       return;
     }
-    // 倒序从最后一页进，才落在最新回复；先按默认排序定位页码。
-    final resolved = await _resolveTarget(postId);
+    SubPostsPageResult? conversation;
+    Object? failure;
+    try {
+      conversation = await context.read<TiebaRepo>().getSubPosts(
+        threadId: widget.threadId,
+        postId: pid,
+        subPostId: spid,
+      );
+    } on Object catch (error) {
+      failure = error;
+    }
     if (!mounted) return;
-    _jumpPostId = resolved.postId;
-    if (resolved.floor <= 0) {
-      // 拿不到楼层就退回按 pid 拉取，至少能落在附近。
-      await _load(page: 1, postId: postId, reset: true);
+    var parent = conversation?.post;
+    if (parent == null && pid > 0 && spid > 0) {
+      // 子回复被删除时，单独查询父楼仍有机会定位到原讨论的位置。
+      try {
+        parent = (await context.read<TiebaRepo>().getSubPosts(
+          threadId: widget.threadId,
+          postId: pid,
+        )).post;
+      } on Object {
+        // 无法解析楼层号时按 pid 打开帖子。
+      }
+      if (!mounted) return;
+    }
+    if (parent != null && parent.floor > 0) {
+      await _jumpToFloor(parent.floor);
+    } else {
+      _jumpPostId = pid;
+      await _load(page: 1, postId: pid, reset: true);
+    }
+    if (!mounted || spid <= 0 || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    final page = await _locatePageForFloor(resolved.floor);
-    if (!mounted) return;
-    await _load(page: page, jumpFloorNum: resolved.floor, reset: true);
+    if (failure != null) {
+      showFrostedToast(
+        context,
+        '加载目标回复失败：${cleanError(failure)}',
+        level: BannerLevel.error,
+      );
+      return;
+    }
+    final parentId = parent?.id ?? pid;
+    if (parentId <= 0 ||
+        conversation == null ||
+        !conversation.subPosts.any((s) => s.id == spid)) {
+      showFrostedToast(context, '未找到这条楼中楼回复，可能已删除或不可见');
+      return;
+    }
+    await openSubPosts(
+      context,
+      threadId: widget.threadId,
+      postId: parentId,
+      subPostId: spid,
+      forumId: _effectiveForumId,
+      forumName: _effectiveForumName,
+      lzUserId: _lzUserId,
+      tbs: _tbs,
+      initialPost: parent,
+      initialResult: conversation,
+    );
   }
 
+  int _floorRequest = 0;
+  int _listRevision = 0;
+  Future<void> _jumpToFloor(int floor) async {
+    final request = ++_floorRequest;
+    final repo = context.read<TiebaRepo>();
+    Future<ThreadPageResult> fetch(int page) => repo.getThreadPage(
+      threadId: widget.threadId,
+      page: page,
+      forumId: _effectiveForumId,
+      mark: widget.fromStore,
+    );
+    try {
+      final first = await fetch(1);
+      if (!mounted || request != _floorRequest) return;
+      TiebaPost? nearest;
+      var bestPage = 1;
+      var bestResult = first;
+      void consider(TiebaPost post, int page, ThreadPageResult result) {
+        if (post.floor <= 0 || post.id <= 0) return;
+        final distance = (post.floor - floor).abs();
+        final previous = nearest;
+        if (previous == null ||
+            distance < (previous.floor - floor).abs() ||
+            (distance == (previous.floor - floor).abs() &&
+                post.floor < previous.floor)) {
+          nearest = post;
+          bestPage = page;
+          bestResult = result;
+        }
+      }
+
+      for (final post in [
+        if (first.firstFloorPost != null) first.firstFloorPost!,
+        ...first.posts,
+      ]) {
+        consider(post, 1, first);
+      }
+      final firstCoversFloor = first.posts.any((p) => p.floor >= floor);
+      final ranges = [
+        if (!firstCoversFloor) (2, first.page.effectiveTotalPage),
+      ];
+      while (nearest?.floor != floor && ranges.isNotEmpty) {
+        final (low, high) = ranges.removeLast();
+        if (low > high) continue;
+        final mid = (low + high) ~/ 2;
+        final result = await fetch(mid);
+        if (!mounted || request != _floorRequest) return;
+        final floors = result.posts.where((p) => p.floor > 1).toList()
+          ..sort((a, b) => a.floor.compareTo(b.floor));
+        for (final post in floors) {
+          consider(post, mid, result);
+        }
+        if (floors.isEmpty || floor < floors.first.floor) {
+          ranges.add((low, mid - 1));
+        }
+        if (floors.isEmpty || floor > floors.last.floor) {
+          ranges.add((mid + 1, high));
+        }
+      }
+      final target = nearest;
+      if (target == null) {
+        await _load(page: 1, reset: true, preloaded: first);
+        if (mounted) showFrostedToast(context, '没有可定位的楼层');
+        return;
+      }
+      final changedFilter = _seeLz || _sortType != 0;
+      _seeLz = false;
+      _sortType = 0;
+      _jumpPostId = target.floor == 1 ? 0 : target.id;
+      await _load(
+        page: bestPage,
+        reset: true,
+        jumpFloorNum: target.floor,
+        preloaded: bestResult,
+      );
+      if (!mounted || request != _floorRequest) return;
+      if (target.floor == 1 && _scroll.hasClients) _scroll.jumpTo(0);
+      if (target.floor != floor) {
+        showFrostedToast(context, '未找到 $floor 楼，已定位到最近可见的 ${target.floor} 楼');
+      } else if (changedFilter) {
+        showFrostedToast(context, '已按正序显示全部楼层');
+      }
+    } on Object catch (e) {
+      if (!mounted || request != _floorRequest) return;
+      setState(() {
+        _loading = false;
+        _error = cleanError(e);
+      });
+      showFrostedToast(
+        context,
+        '楼层定位失败：${cleanError(e)}',
+        level: BannerLevel.error,
+      );
+    }
+  }
+
+  Future<void> _revealJumpPost() async {
+    if (!mounted || !_posts.any((p) => p.id == _jumpPostId)) return;
+    final id = _jumpPostId;
+    _scrollToReplies();
+    await revealLazyReply(
+      _scroll,
+      _jumpPostKey,
+      active: () => mounted && _jumpPostId == id,
+    );
+  }
+
+  /// 首屏渲染后把回复区顶到可视区顶部。
   /// 采纳设置里的「评论区默认排序」。
   ///
   /// 跳楼进来（`initialPostId > 0`）时不动排序：那是「去看这条回复」，
@@ -158,25 +320,11 @@ class _ThreadPageState extends State<ThreadPage> {
   void _seedCommentSort() {
     if (_sortSeeded) return;
     _sortSeeded = true;
-    if (widget.initialPostId != null && widget.initialPostId! > 0) return;
+    if ((widget.initialPostId ?? 0) > 0 || (widget.initialSubPostId ?? 0) > 0) {
+      return;
+    }
     final configured = context.read<FrostedSettings>().commentDefaultSort;
     if (configured >= 0 && configured <= 2) _sortType = configured;
-  }
-
-  Future<({int floor, int postId})> _resolveTarget(int postId) async {
-    try {
-      final res = await context.read<TiebaRepo>().getSubPosts(
-        threadId: widget.threadId,
-        postId: postId,
-      );
-      final post = res.post;
-      if (post != null && post.floor > 0) {
-        return (floor: post.floor, postId: post.id);
-      }
-    } on Object {
-      // 忽略：走 pid 兜底
-    }
-    return (floor: 0, postId: 0);
   }
 
   /// 倒序起步时先问一次总页数，直接落在最后一页。
@@ -200,84 +348,6 @@ class _ThreadPageState extends State<ThreadPage> {
     }
   }
 
-  /// 按楼层号找出它所在的页码：楼层在页内递增，直接二分。
-  Future<int> _locatePageForFloor(int floor) async {
-    final repo = context.read<TiebaRepo>();
-    Future<({List<TiebaPost> posts, int total})?> fetch(int page) async {
-      try {
-        final res = await repo.getThreadPage(
-          threadId: widget.threadId,
-          page: page,
-          seeLz: _seeLz,
-          sortType: _sortType,
-          forumId: _forum.id > 0 ? _forum.id : widget.forumId,
-          mark: widget.fromStore,
-        );
-        return (posts: res.posts, total: res.page.effectiveTotalPage);
-      } on Object {
-        return null;
-      }
-    }
-
-    final first = await fetch(1);
-    if (first == null) return 1;
-    if (first.posts.any((p) => p.floor == floor)) return 1;
-
-    var lo = 2;
-    var hi = first.total;
-    while (lo <= hi) {
-      final mid = (lo + hi) ~/ 2;
-      final probe = await fetch(mid);
-      if (probe == null || probe.posts.isEmpty) break;
-      final floors = [
-        for (final p in probe.posts)
-          if (p.floor > 0) p.floor,
-      ]..sort();
-      if (floors.isEmpty) break;
-      if (floor < floors.first) {
-        hi = mid - 1;
-      } else if (floor > floors.last) {
-        lo = mid + 1;
-      } else {
-        return mid;
-      }
-    }
-    return 1;
-  }
-
-  /// 把定位到的楼层滚到可视区顶部附近。
-  ///
-  /// 回复区是懒加载的 SliverList，目标楼层可能还没被构建出来，
-  /// 所以先跳到回复区顶部，再逐屏往下找，找到后才做精确对齐。
-  Future<void> _revealJumpPost() async {
-    if (!mounted) return;
-    if (!_posts.any((p) => p.id == _jumpPostId)) {
-      _scrollToReplies();
-      return;
-    }
-    _scrollToReplies();
-    for (var step = 0; step < 12; step++) {
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted || !_scroll.hasClients) return;
-      final ctx = _jumpPostKey.currentContext;
-      if (ctx != null) {
-        if (!ctx.mounted) return;
-        await Scrollable.ensureVisible(
-          ctx,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          alignment: 0.06,
-        );
-        return;
-      }
-      final position = _scroll.position;
-      final next = _scroll.offset + position.viewportDimension * 0.8;
-      if (_scroll.offset >= position.maxScrollExtent - 1) return;
-      _scroll.jumpTo(next.clamp(0.0, position.maxScrollExtent));
-    }
-  }
-
-  /// 把回复区顶到可视区顶部（首次聚焦回复区或切换排序时用）。
   ///
   /// 用 [_repliesKey] 的偏移量而不是估算高度：主楼长短差别很大，估算会飘。
   void _scrollToReplies() {
@@ -297,6 +367,7 @@ class _ThreadPageState extends State<ThreadPage> {
   @override
   void dispose() {
     _barHidden.dispose();
+    _flushReadingPosition();
     _scroll.dispose();
     super.dispose();
   }
@@ -308,9 +379,65 @@ class _ThreadPageState extends State<ThreadPage> {
   bool get _hasMoreInDirection =>
       _isDesc ? _currentPage > 1 : _pageInfo.hasMoreAfter(_currentPage);
 
+  void _flushReadingPosition() {
+    if (_savePositionTimer == null) return;
+    _savePositionTimer!.cancel();
+    _saveReadingPosition();
+  }
+
+  void _saveReadingPosition() {
+    _savePositionTimer = null;
+    unawaited(
+      _historyDb.saveReadingPosition(
+        widget.threadId,
+        _lastReadPost,
+        _lastReadFloor,
+      ),
+    );
+  }
+
+  void _scheduleReadingPosition() {
+    if (_positionScheduled) return;
+    _positionScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _positionScheduled = false;
+      if (!mounted || !_scroll.hasClients) return;
+      final list = _floorListKey.currentContext?.findRenderObject();
+      if (list is! RenderSliverMultiBoxAdaptor) return;
+      // 只检查已经构建的楼层。奇数下标是楼层之间的间隔。
+      final top = pageTopInset(context);
+      for (
+        var child = list.firstChild;
+        child != null;
+        child = list.childAfter(child)
+      ) {
+        final index = list.indexOf(child);
+        if (index.isOdd || !child.hasSize || index ~/ 2 >= _posts.length) {
+          continue;
+        }
+        final y = child.localToGlobal(Offset.zero).dy;
+        if (y > MediaQuery.sizeOf(context).height - pageBottomInset(context)) {
+          break;
+        }
+        if (y + child.size.height <= top) continue;
+        final post = _posts[index ~/ 2];
+        if (post.id > 0 && post.floor > 0 && post.id != _lastReadPost) {
+          _lastReadPost = post.id;
+          _lastReadFloor = post.floor;
+          _savePositionTimer ??= Timer(
+            const Duration(milliseconds: 250),
+            _saveReadingPosition,
+          );
+        }
+        break;
+      }
+    });
+  }
+
   bool _loadMoreQueued = false;
 
   void _onScroll() {
+    _scheduleReadingPosition();
     if (!_scroll.hasClients || _loadMoreQueued) return;
     if (_scroll.offset < _scroll.position.maxScrollExtent - 360) return;
     if (_loading || _loadingMore || _loadMoreError != null) return;
@@ -334,6 +461,7 @@ class _ThreadPageState extends State<ThreadPage> {
   /// 往上补一页更早的楼层（跳楼进来时用）。
   Future<void> _loadPreviousFloors() async {
     if (_loadingPrev || _lowestPage <= 1) return;
+    final revision = _listRevision;
     final targetPage = _lowestPage - 1;
     setState(() => _loadingPrev = true);
     try {
@@ -345,7 +473,7 @@ class _ThreadPageState extends State<ThreadPage> {
         forumId: _forum.id > 0 ? _forum.id : widget.forumId,
         mark: widget.fromStore,
       );
-      if (!mounted) return;
+      if (!mounted || revision != _listRevision) return;
       final older = res.posts.where((p) => p.floor != 1).toList();
       setState(() {
         final seen = _posts.map((p) => p.id).toSet();
@@ -362,7 +490,7 @@ class _ThreadPageState extends State<ThreadPage> {
         if (mounted) unawaited(_revealJumpPost());
       });
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || revision != _listRevision) return;
       setState(() => _loadingPrev = false);
       showFrostedToast(context, cleanError(e), level: BannerLevel.error);
     }
@@ -372,11 +500,18 @@ class _ThreadPageState extends State<ThreadPage> {
     required int page,
     int postId = 0,
     int jumpFloorNum = 0,
+    ThreadPageResult? preloaded,
     required bool reset,
     bool scrollToReplies = false,
   }) async {
+    if (reset && preloaded == null) {
+      ++_floorRequest;
+      if (postId <= 0) _jumpPostId = 0;
+    }
+    final revision = reset ? ++_listRevision : _listRevision;
     if (reset) {
       setState(() {
+        _loadingPrev = false;
         _loading = _posts.isEmpty;
         _error = null;
         _loadMoreError = null;
@@ -389,17 +524,19 @@ class _ThreadPageState extends State<ThreadPage> {
     }
 
     try {
-      final res = await context.read<TiebaRepo>().getThreadPage(
-        threadId: widget.threadId,
-        page: page,
-        postId: postId,
-        seeLz: _seeLz,
-        sortType: _sortType,
-        forumId: _forum.id > 0 ? _forum.id : widget.forumId,
-        mark: widget.fromStore,
-        jumpFloorNum: jumpFloorNum,
-      );
-      if (!mounted) return;
+      final res =
+          preloaded ??
+          await context.read<TiebaRepo>().getThreadPage(
+            threadId: widget.threadId,
+            page: page,
+            postId: postId,
+            seeLz: _seeLz,
+            sortType: _sortType,
+            forumId: _forum.id > 0 ? _forum.id : widget.forumId,
+            mark: widget.fromStore,
+            jumpFloorNum: jumpFloorNum,
+          );
+      if (!mounted || revision != _listRevision) return;
       final replies = res.posts.where((p) => p.floor != 1).toList();
       setState(() {
         if (res.thread.effectiveId > 0) _thread = res.thread;
@@ -445,7 +582,7 @@ class _ThreadPageState extends State<ThreadPage> {
         });
       }
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || revision != _listRevision) return;
       setState(() {
         _error = cleanError(e);
         if (!reset) _loadMoreError = _error;
@@ -681,6 +818,7 @@ class _ThreadPageState extends State<ThreadPage> {
           label: _seeLz ? '查看全部楼层' : '只看楼主',
           selected: _seeLz,
         ),
+        const FrostedChoice(value: 'floor', label: '跳到指定楼层'),
         const FrostedChoice(value: 'jump', label: '跳页'),
         if (_effectiveForumName.isNotEmpty)
           FrostedChoice(value: 'forum', label: '进入 $_effectiveForumName吧'),
@@ -711,6 +849,19 @@ class _ThreadPageState extends State<ThreadPage> {
           _posts = [];
         });
         unawaited(_load(page: 1, reset: true));
+      case 'floor':
+        final raw = await showFrostedInputDialog(
+          context,
+          title: '跳到指定楼层',
+          hint: '输入楼层号，例如 318',
+        );
+        if (raw == null || !mounted) return;
+        final floor = int.tryParse(raw.trim());
+        if (floor == null || floor < 1) {
+          showFrostedToast(context, '请输入大于 0 的整数楼层号');
+          return;
+        }
+        await _jumpToFloor(floor);
       case 'jump':
         final total = _pageInfo.effectiveTotalPage;
         final raw = await showFrostedInputDialog(
@@ -1029,52 +1180,57 @@ class _ThreadPageState extends State<ThreadPage> {
         ? '$_effectiveForumName吧'
         : '帖子详情';
 
-    return FrostedPage(
-      title: title,
-      centerTitle: true,
-      hiddenListenable: _barHidden,
-      titleWidget: _ForumTitlePill(
-        forumName: _effectiveForumName,
-        avatar: _effectiveForumAvatar,
-        fallback: title,
-        onTap: _effectiveForumName.isEmpty
-            ? null
-            : () => openForum(
-                context,
-                _effectiveForumName,
-                initialAvatar: _effectiveForumAvatar,
-              ),
-      ),
-      // 收藏 / 只看楼主 / 更多 已下移到底栏；「隐藏回复」时回复区整块不渲染，
-      // 动作仍留在顶栏，否则帖内就没有入口了。
-      actions: hideReply ? _threadActions(scheme) : const [],
-      foot: _BottomReplyBar(
-        replyEnabled: replyEnabled && !hideReply,
-        onReplyTap: () => _openReplyEditor(),
-        actions: hideReply ? const [] : _threadActions(scheme),
-        sortValue: hideReply ? null : _sortType,
-        sortOptions: _sortOptions,
-        onSortChanged: _changeSort,
-      ),
-      body: ChromeScrollListener(
-        // 底栏不参与滚动隐藏，这里只管顶栏。
-        enabled: topBarHidesOnScroll,
-        onHiddenChanged: (hidden) {
-          if (mounted && hidden != _barHidden.value) {
-            _barHidden.value = hidden;
-          }
-        },
-        child: FrostedRefresh(
-          topInset: pageTopInset(context),
-          onRefresh: () => _load(page: 1, reset: true),
-          child: _buildBody(
-            context,
-            scheme,
-            hideReply: hideReply,
-            replyEnabled: replyEnabled,
-            commentStyle: commentStyle,
-            showUsername: showUsername,
-            hideMedia: hideMedia,
+    return PopScope<void>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _flushReadingPosition();
+      },
+      child: FrostedPage(
+        title: title,
+        centerTitle: true,
+        hiddenListenable: _barHidden,
+        titleWidget: _ForumTitlePill(
+          forumName: _effectiveForumName,
+          avatar: _effectiveForumAvatar,
+          fallback: title,
+          onTap: _effectiveForumName.isEmpty
+              ? null
+              : () => openForum(
+                  context,
+                  _effectiveForumName,
+                  initialAvatar: _effectiveForumAvatar,
+                ),
+        ),
+        // 收藏 / 只看楼主 / 更多 已下移到底栏；「隐藏回复」时回复区整块不渲染，
+        // 动作仍留在顶栏，否则帖内就没有入口了。
+        actions: hideReply ? _threadActions(scheme) : const [],
+        foot: _BottomReplyBar(
+          replyEnabled: replyEnabled && !hideReply,
+          onReplyTap: () => _openReplyEditor(),
+          actions: hideReply ? const [] : _threadActions(scheme),
+          sortValue: hideReply ? null : _sortType,
+          sortOptions: _sortOptions,
+          onSortChanged: _changeSort,
+        ),
+        body: ChromeScrollListener(
+          // 底栏不参与滚动隐藏，这里只管顶栏。
+          enabled: topBarHidesOnScroll,
+          onHiddenChanged: (hidden) {
+            if (mounted && hidden != _barHidden.value) {
+              _barHidden.value = hidden;
+            }
+          },
+          child: FrostedRefresh(
+            topInset: pageTopInset(context),
+            onRefresh: () => _load(page: 1, reset: true),
+            child: _buildBody(
+              context,
+              scheme,
+              hideReply: hideReply,
+              replyEnabled: replyEnabled,
+              commentStyle: commentStyle,
+              showUsername: showUsername,
+              hideMedia: hideMedia,
+            ),
           ),
         ),
       ),
@@ -1239,6 +1395,7 @@ class _ThreadPageState extends State<ThreadPage> {
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               sliver: SliverList.separated(
+                key: _floorListKey,
                 itemCount: _posts.length,
                 separatorBuilder: (_, _) => SizedBox(
                   height: commentStyle == CommentStyle.merged ? 18 : 10,

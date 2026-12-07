@@ -25,10 +25,11 @@ import 'private_message_list.dart';
 
 /// 消息中心：回复我 / 赞我 / @提到 / 私信。
 ///
-/// 四个分栏各自保活，回复 / 点赞 / @提到 接入本地快照缓存，私信直连本地 IM
-/// 中枢；首次切换不重载，支持下拉与底栏双击回顶刷新。
+/// 通知分栏先显示缓存，再检查新消息；私信通过本地 IM 实时更新。
 class NotificationsPage extends StatefulWidget {
-  const NotificationsPage({super.key});
+  const NotificationsPage({super.key, this.active = true});
+
+  final bool active;
 
   @override
   State<NotificationsPage> createState() => _NotificationsPageState();
@@ -53,6 +54,10 @@ class _NotifyTabState {
   bool hydrateOnce = false;
 
   int page = 1;
+  int request = 0;
+  bool checking = false;
+  ({List<NotificationItem> items, bool hasMore})? pending;
+  int newCount = 0;
   String? error;
 
   void dispose() => scroll.dispose();
@@ -107,10 +112,21 @@ class _NotificationsPageState extends State<NotificationsPage> {
       _chrome = context.read<ChromeController>();
       _lastNotifyRefresh = _chrome!.notificationsRefreshCount;
       _chrome!.addListener(_onChromeChange);
-      if (context.read<FrostedStore>().isLoggedIn) {
+      if (widget.active && context.read<FrostedStore>().isLoggedIn) {
         unawaited(_restoreOrLoad(0));
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(NotificationsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active &&
+        !oldWidget.active &&
+        !_isDmTab &&
+        context.read<FrostedStore>().isLoggedIn) {
+      unawaited(_restoreOrLoad(_tab));
+    }
   }
 
   @override
@@ -163,23 +179,19 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
   Future<void> _restoreOrLoad(int tab) async {
     final st = _states[tab];
-    if (st.loadedOnce) return;
-    final repo = context.read<TiebaRepo>();
-    if (!repo.isLoggedIn) {
-      if (mounted) {
-        setState(() {
-          st.items = [];
-          st.loading = false;
-          st.loadedOnce = true;
-        });
-      }
+    if (st.checking) return;
+    if (st.loadedOnce) {
+      await _load(tab, refresh: true, background: true);
       return;
     }
+    st.checking = true;
+    final request = ++st.request;
     final cached = await TabSnapshotCache.instance.readNotifications(
       _accountKey,
       tab: tab,
     );
-    if (!mounted) return;
+    if (!mounted || request != st.request) return;
+    st.checking = false;
     if (cached != null) {
       setState(() {
         st.items = cached.items;
@@ -188,15 +200,15 @@ class _NotificationsPageState extends State<NotificationsPage> {
         st.error = null;
         st.loadedOnce = true;
       });
-      // 快照直接上屏，不再回源：主壳四个一级页面都靠本地快照瞬时恢复，
-      // 这里补资料等于凭空多打几个请求，破坏「切页 0 网络」的约定。
-      // 需要补的条目会在下一次真实拉取（下拉 / 双击底栏）时补齐。
-      return;
     }
-    await _load(tab, refresh: true);
+    await _load(tab, refresh: true, background: true);
   }
 
-  Future<void> _load(int tab, {required bool refresh}) async {
+  Future<void> _load(
+    int tab, {
+    required bool refresh,
+    bool background = false,
+  }) async {
     final st = _states[tab];
     final repo = context.read<TiebaRepo>();
     if (!repo.isLoggedIn) {
@@ -207,9 +219,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
       });
       return;
     }
+    if (!refresh && st.checking) return;
+    final request = ++st.request;
+    st.checking = true;
     if (refresh) {
       setState(() {
         st.loading = st.items.isEmpty;
+        st.loadingMore = false;
         st.error = null;
       });
     } else {
@@ -222,26 +238,43 @@ class _NotificationsPageState extends State<NotificationsPage> {
         1 => await repo.getAgreeMe(page: nextPage),
         _ => await repo.getAtMe(page: nextPage),
       };
-      if (!mounted) return;
+      if (!mounted || request != st.request) return;
+      final reading =
+          background && st.scroll.hasClients && st.scroll.offset > 1;
+      final known = st.items.map(_identity).toSet();
+      final newCount = reading
+          ? res.items.where((item) => !known.contains(_identity(item))).length
+          : 0;
       setState(() {
-        st.items = refresh ? res.items : [...st.items, ...res.items];
-        st.page = nextPage;
-        st.hasMore = res.hasMore;
+        if (reading) {
+          st.pending = newCount > 0 ? res : null;
+          st.newCount = newCount;
+        } else {
+          if (refresh) st.pending = null;
+          st.items = refresh ? res.items : [...st.items, ...res.items];
+          st.filled = false;
+          st.page = nextPage;
+          st.hasMore = res.hasMore;
+        }
         st.loading = false;
         st.loadingMore = false;
+        st.checking = false;
         st.loadedOnce = true;
       });
-      unawaited(
-        TabSnapshotCache.instance.saveNotifications(
-          _accountKey,
-          tab: tab,
-          items: st.items,
-          hasMore: st.hasMore,
-        ),
-      );
-      unawaited(_hydrate(tab));
+      if (refresh) {
+        unawaited(
+          TabSnapshotCache.instance.saveNotifications(
+            _accountKey,
+            tab: tab,
+            items: res.items,
+            hasMore: res.hasMore,
+          ),
+        );
+      }
+      if (!reading) unawaited(_hydrate(tab));
     } on Object catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != st.request) return;
+      st.checking = false;
       setState(() {
         st.error = cleanError(e);
         st.loading = false;
@@ -444,12 +477,15 @@ class _NotificationsPageState extends State<NotificationsPage> {
   /// 落盘：一屏快照 + 补全缓存。
   Future<void> _persist(int tab, TiebaRepo repo) async {
     final st = _states[tab];
-    await TabSnapshotCache.instance.saveNotifications(
-      _accountKey,
-      tab: tab,
-      items: st.items,
-      hasMore: st.hasMore,
-    );
+    // 后台检查已保存了待展示的新列表，补全旧列表时别覆盖它。
+    if (st.pending == null) {
+      await TabSnapshotCache.instance.saveNotifications(
+        _accountKey,
+        tab: tab,
+        items: st.items,
+        hasMore: st.hasMore,
+      );
+    }
     final users = <int, ({String name, String portrait})>{};
     for (final item in st.items) {
       final uid = item.userId;
@@ -513,14 +549,37 @@ class _NotificationsPageState extends State<NotificationsPage> {
     return flat.length <= 80 ? flat : '${flat.substring(0, 80)}…';
   }
 
+  (int, int, int, int) _identity(NotificationItem n) =>
+      (n.threadId, n.postId, n.time, n.userId);
+
+  void _showPending(int tab) {
+    final st = _states[tab];
+    final pending = st.pending;
+    if (pending == null) return;
+    ++st.request;
+    setState(() {
+      st.items = pending.items;
+      st.filled = false;
+      st.hasMore = pending.hasMore;
+      st.page = 1;
+      st.pending = null;
+      st.loadingMore = false;
+      st.checking = false;
+    });
+    if (st.scroll.hasClients) st.scroll.jumpTo(0);
+    unawaited(_hydrate(tab));
+  }
+
   void _switchTab(int next) {
     if (next == _tab) return;
     setState(() => _tab = next);
     context.read<ChromeController>().setHidden(false);
     if (!context.read<FrostedStore>().isLoggedIn) return;
     if (next == _dmTab) {
-      unawaited(context.read<ImCenter>().ensureConnected(syncAfterConnect: true));
-    } else if (!_states[next].loadedOnce) {
+      unawaited(
+        context.read<ImCenter>().ensureConnected(syncAfterConnect: true),
+      );
+    } else {
       unawaited(_restoreOrLoad(next));
     }
   }
@@ -582,7 +641,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
       );
     }
     final kind = kindOf(tab);
-    return ListView.separated(
+    final list = ListView.separated(
       controller: st.scroll,
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       padding: EdgeInsets.fromLTRB(14, top + 8, 14, bottom),
@@ -623,6 +682,23 @@ class _NotificationsPageState extends State<NotificationsPage> {
           },
         );
       },
+    );
+    return Stack(
+      children: [
+        Positioned.fill(child: list),
+        if (st.pending != null)
+          Positioned(
+            top: top + 4,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: FilledButton(
+                onPressed: () => _showPending(tab),
+                child: Text('有 ${st.newCount} 条新消息 · 查看'),
+              ),
+            ),
+          ),
+      ],
     );
   }
 

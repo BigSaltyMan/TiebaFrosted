@@ -529,7 +529,13 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
         ),
       );
     }
-    if (_recThreads.isEmpty) {
+    final hidden = context.select<FrostedStore, Set<String>>(
+      (store) => store.hiddenRecommendations,
+    );
+    final visible = _recThreads
+        .where((t) => !hidden.contains('${t.effectiveId}'))
+        .toList();
+    if (visible.isEmpty) {
       return FrostedEmpty(
         title: '暂无推荐内容',
         message: '下拉刷新试试，或通过顶部搜索进入任意贴吧',
@@ -544,16 +550,16 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       controller: _recScroll,
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       padding: EdgeInsets.fromLTRB(14, top + 8, 14, bottom),
-      itemCount: _recThreads.length + (_recLoadingMore ? 1 : 0),
+      itemCount: visible.length + (_recLoadingMore ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, idx) {
-        if (idx >= _recThreads.length) {
+        if (idx >= visible.length) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
             child: FrostedLoading(),
           );
         }
-        final t = _recThreads[idx];
+        final t = visible[idx];
         return ThreadCard(
           key: ValueKey('rec-${t.effectiveId}'),
           thread: t,
@@ -566,7 +572,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
             initialTitle: t.displayTitle,
           ),
           onLongPress: () async {
-            if (await showThreadContextMenu(context, t)) {
+            if (await showThreadContextMenu(context, t, recommendation: true)) {
               unawaited(_refreshCurrentTab());
             }
           },
@@ -579,7 +585,12 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
                   initialName: t.author.displayName,
                 )
               : null,
-          onAgreeTap: () => _toggleAgree(_recThreads, idx),
+          onAgreeTap: () {
+            final index = _recThreads.indexWhere(
+              (item) => item.effectiveId == t.effectiveId,
+            );
+            if (index >= 0) _toggleAgree(_recThreads, index);
+          },
           onCommentTap: () => openThread(
             context,
             threadId: t.effectiveId,

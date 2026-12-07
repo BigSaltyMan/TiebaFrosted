@@ -70,14 +70,14 @@ class _SearchPageState extends State<SearchPage> {
 
   void _onChanged(String val) {
     final q = val.trim();
-    if (q.isEmpty) {
+    _sugTimer?.cancel();
+    if (_submitted != q || q.isEmpty) {
       setState(() {
         _submitted = '';
         _sug = null;
       });
-      return;
     }
-    _sugTimer?.cancel();
+    if (q.isEmpty || _submitted.isNotEmpty) return;
     _sugTimer = Timer(const Duration(milliseconds: 280), () async {
       try {
         final res = await context.read<TiebaRepo>().getSearchSuggestions(q);
@@ -94,14 +94,13 @@ class _SearchPageState extends State<SearchPage> {
     final q = raw.trim();
     if (q.isEmpty) return;
     _controller.text = q;
+    _sugTimer?.cancel();
+    setState(() {
+      _submitted = q;
+      _sug = null;
+    });
     await context.read<LocalDb>().addSearchHistory(q);
-    await _loadHistory();
-    if (mounted) {
-      setState(() {
-        _submitted = q;
-        _sug = null;
-      });
-    }
+    if (mounted) await _loadHistory();
   }
 
   @override
@@ -148,14 +147,16 @@ class _SearchPageState extends State<SearchPage> {
                   Expanded(
                     child: switch (_tab) {
                       0 => SearchForumView(
-                          key: ValueKey('sf-$_submitted'),
-                          keyword: _submitted,
-                        ),
+                        key: ValueKey('sf-$_submitted'),
+                        keyword: _submitted,
+                      ),
                       1 => SearchThreadView(
-                          key: ValueKey('st-$_submitted-${widget.forumName ?? ""}'),
-                          keyword: _submitted,
-                          forumName: widget.forumName,
+                        key: ValueKey(
+                          'st-$_submitted-${widget.forumName ?? ""}',
                         ),
+                        keyword: _submitted,
+                        forumName: widget.forumName,
+                      ),
                       _ => SearchUserView(
                           key: ValueKey('su-$_submitted'),
                           keyword: _submitted,

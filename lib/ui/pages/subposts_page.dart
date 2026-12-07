@@ -32,6 +32,7 @@ class SubPostsPage extends StatefulWidget {
     this.subPostId = 0,
     this.tbs = '',
     this.initialPost,
+    this.initialResult,
   });
 
   final int threadId;
@@ -42,6 +43,7 @@ class SubPostsPage extends StatefulWidget {
   final int subPostId;
   final String tbs;
   final TiebaPost? initialPost;
+  final SubPostsPageResult? initialResult;
 
   @override
   State<SubPostsPage> createState() => _SubPostsPageState();
@@ -65,6 +67,10 @@ class _SubPostsPageState extends State<SubPostsPage> {
   String? _loadMoreError;
 
   TiebaSubPost? _replyTarget;
+  final _targetKey = GlobalKey();
+  bool _locating = false;
+  bool _highlight = false;
+  Timer? _highlightTimer;
 
   @override
   void initState() {
@@ -73,12 +79,13 @@ class _SubPostsPageState extends State<SubPostsPage> {
     _tbs = widget.tbs;
     _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_load(refresh: true));
+      if (mounted) unawaited(_load(refresh: true, initial: true));
     });
   }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
     _scroll.dispose();
     _input.dispose();
     super.dispose();
@@ -91,7 +98,7 @@ class _SubPostsPageState extends State<SubPostsPage> {
   bool _loadMoreQueued = false;
 
   void _onScroll() {
-    if (!_scroll.hasClients || _loadMoreQueued) return;
+    if (_locating || !_scroll.hasClients || _loadMoreQueued) return;
     if (_scroll.offset < _scroll.position.maxScrollExtent - 300) return;
     if (_loading || _loadingMore || _loadMoreError != null) return;
     if (!_hasMore) return;
@@ -106,7 +113,7 @@ class _SubPostsPageState extends State<SubPostsPage> {
     });
   }
 
-  Future<void> _load({required bool refresh}) async {
+  Future<void> _load({required bool refresh, bool initial = false}) async {
     if (refresh) {
       setState(() {
         _loading = _subPosts.isEmpty;
@@ -122,13 +129,15 @@ class _SubPostsPageState extends State<SubPostsPage> {
 
     try {
       final nextPage = refresh ? 1 : _page + 1;
-      final res = await context.read<TiebaRepo>().getSubPosts(
-        threadId: widget.threadId,
-        postId: widget.postId,
-        subPostId: refresh ? widget.subPostId : 0,
-        page: nextPage,
-        forumId: widget.forumId,
-      );
+      final res =
+          (initial ? widget.initialResult : null) ??
+          await context.read<TiebaRepo>().getSubPosts(
+            threadId: widget.threadId,
+            postId: widget.postId,
+            subPostId: initial ? widget.subPostId : 0,
+            page: nextPage,
+            forumId: widget.forumId,
+          );
       if (!mounted) return;
       setState(() {
         if (res.post != null) _parentPost = res.post;
@@ -152,6 +161,27 @@ class _SubPostsPageState extends State<SubPostsPage> {
         _loading = false;
         _loadingMore = false;
       });
+      if (initial &&
+          widget.subPostId > 0 &&
+          _subPosts.any((s) => s.id == widget.subPostId)) {
+        _locating = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+          await revealLazyReply(
+            _scroll,
+            _targetKey,
+            active: () => mounted && _locating,
+          );
+          if (!mounted) return;
+          setState(() {
+            _locating = false;
+            _highlight = true;
+          });
+          _highlightTimer = Timer(const Duration(seconds: 2), () {
+            if (mounted) setState(() => _highlight = false);
+          });
+        });
+      }
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
@@ -366,160 +396,158 @@ class _SubPostsPageState extends State<SubPostsPage> {
         child: _loading && _subPosts.isEmpty
             ? const FrostedLoading(label: '加载楼中楼...')
             : _error != null && _subPosts.isEmpty
-                ? FrostedEmpty(
-                    title: '加载失败',
-                    message: _error,
-                    icon: FrostedGlyphs.comment,
-                    action: FilledButton(
-                      onPressed: () => _load(refresh: true),
-                      child: const Text('重试'),
+            ? FrostedEmpty(
+                title: '加载失败',
+                message: _error,
+                icon: FrostedGlyphs.comment,
+                action: FilledButton(
+                  onPressed: () => _load(refresh: true),
+                  child: const Text('重试'),
+                ),
+              )
+            : CustomScrollView(
+                controller: _scroll,
+                scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      pageTopInset(context) + 8,
+                      14,
+                      0,
                     ),
-                  )
-                : CustomScrollView(
-                    controller: _scroll,
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-                    slivers: [
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          14,
-                          pageTopInset(context) + 8,
-                          14,
-                          0,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (_parentPost != null) ...[
-                                PostTile(
-                                  post: _parentPost!.copyWith(
-                                    subPosts: const [],
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_parentPost != null) ...[
+                            PostTile(
+                              post: _parentPost!.copyWith(subPosts: const []),
+                              lzUserId: widget.lzUserId,
+                              isFirstFloor: true,
+                              commentStyle: commentStyle,
+                              showUsername: showUsername,
+                              hideMedia: hideMedia,
+                              onAuthorTap: _parentPost!.author.id > 0
+                                  ? () => openUserProfile(
+                                      context,
+                                      uid: _parentPost!.author.id,
+                                      portrait: _parentPost!.author.portrait,
+                                      initialName:
+                                          _parentPost!.author.displayName,
+                                    )
+                                  : null,
+                              onLinkTap: (url) => openTiebaUrl(context, url),
+                              onImageTap: _openSubPostImage,
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          Padding(
+                            padding: const EdgeInsets.only(left: 4, bottom: 8),
+                            child: Text(
+                              '共 ${_pageInfo.totalCount > 0 ? _pageInfo.totalCount : _subPosts.length} 条楼中楼',
+                              style: AppTextStyle.footnote
+                                  .of(context)
+                                  .copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w600,
                                   ),
-                                  lzUserId: widget.lzUserId,
-                                  isFirstFloor: true,
-                                  commentStyle: commentStyle,
-                                  showUsername: showUsername,
-                                  hideMedia: hideMedia,
-                                  onAuthorTap: _parentPost!.author.id > 0
-                                      ? () => openUserProfile(
-                                          context,
-                                          uid: _parentPost!.author.id,
-                                          portrait: _parentPost!.author.portrait,
-                                          initialName:
-                                              _parentPost!.author.displayName,
-                                        )
-                                      : null,
-                                  onLinkTap: (url) =>
-                                      openTiebaUrl(context, url),
-                                  onImageTap: _openSubPostImage,
-                                ),
-                                const SizedBox(height: 12),
-                              ],
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  left: 4,
-                                  bottom: 8,
-                                ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_subPosts.isEmpty)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 36,
+                        ),
+                        child: FrostedEmpty(
+                          title: '暂无楼中楼回复',
+                          icon: FrostedGlyphs.comment,
+                        ),
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      sliver: SliverList.separated(
+                        itemCount: _subPosts.length,
+                        separatorBuilder: (_, _) =>
+                            SizedBox(height: merged ? 16 : 8),
+                        itemBuilder: (context, i) {
+                          final sub = _subPosts[i];
+                          final tile = SubPostTile(
+                            key: ValueKey('sub-${sub.id}'),
+                            subPost: sub,
+                            lzUserId: widget.lzUserId,
+                            commentStyle: commentStyle,
+                            showUsername: showUsername,
+                            onAuthorTap: sub.author.id > 0
+                                ? () => openUserProfile(
+                                    context,
+                                    uid: sub.author.id,
+                                    portrait: sub.author.portrait,
+                                    initialName: sub.author.displayName,
+                                  )
+                                : null,
+                            onReplyTap: hideReplyComposer
+                                ? null
+                                : () => setState(() => _replyTarget = sub),
+                            onLongPress: () => _copySubPost(sub),
+                            onAgreeTap: () => _toggleSubAgree(i),
+                            onLinkTap: (url) => openTiebaUrl(context, url),
+                            onAtTap: (uid, name) => openUserProfile(
+                              context,
+                              uid: uid,
+                              initialName: name,
+                            ),
+                            onImageTap: _openSubPostImage,
+                          );
+                          if (sub.id != widget.subPostId) return tile;
+                          return AnimatedContainer(
+                            key: _targetKey,
+                            duration: const Duration(milliseconds: 180),
+                            color: _highlight
+                                ? scheme.primary.withValues(alpha: 0.15)
+                                : const Color(0x00000000),
+                            child: tile,
+                          );
+                        },
+                      ),
+                    ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        14,
+                        _loadingMore ? 16 : 8,
+                        14,
+                        bottom + 96,
+                      ),
+                      child: _loadingMore
+                          ? const FrostedLoading()
+                          : _loadMoreError != null
+                          ? _buildLoadMoreRetry(context, scheme)
+                          : (!_hasMore && _subPosts.isNotEmpty)
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              child: Center(
                                 child: Text(
-                                  '共 ${_pageInfo.totalCount > 0 ? _pageInfo.totalCount : _subPosts.length} 条楼中楼',
-                                  style: AppTextStyle.footnote
+                                  '— 到底了 —',
+                                  style: AppTextStyle.caption1
                                       .of(context)
-                                      .copyWith(
-                                        color: scheme.onSurfaceVariant,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                      .copyWith(color: scheme.onSurfaceVariant),
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (_subPosts.isEmpty)
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 36,
-                            ),
-                            child: FrostedEmpty(
-                              title: '暂无楼中楼回复',
-                              icon: FrostedGlyphs.comment,
-                            ),
-                          ),
-                        )
-                      else
-                        SliverPadding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          sliver: SliverList.separated(
-                            itemCount: _subPosts.length,
-                            separatorBuilder: (_, _) =>
-                                SizedBox(height: merged ? 16 : 8),
-                            itemBuilder: (context, i) {
-                              final sub = _subPosts[i];
-                              return SubPostTile(
-                                key: ValueKey('sub-${sub.id}'),
-                                subPost: sub,
-                                lzUserId: widget.lzUserId,
-                                commentStyle: commentStyle,
-                                showUsername: showUsername,
-                                onAuthorTap: sub.author.id > 0
-                                    ? () => openUserProfile(
-                                        context,
-                                        uid: sub.author.id,
-                                        portrait: sub.author.portrait,
-                                        initialName: sub.author.displayName,
-                                      )
-                                    : null,
-                                onReplyTap: hideReplyComposer
-                                    ? null
-                                    : () =>
-                                          setState(() => _replyTarget = sub),
-                                onLongPress: () => _copySubPost(sub),
-                                onAgreeTap: () => _toggleSubAgree(i),
-                                onLinkTap: (url) => openTiebaUrl(context, url),
-                                onAtTap: (uid, name) => openUserProfile(
-                                  context,
-                                  uid: uid,
-                                  initialName: name,
-                                ),
-                                onImageTap: _openSubPostImage,
-                              );
-                            },
-                          ),
-                        ),
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            14,
-                            _loadingMore ? 16 : 8,
-                            14,
-                            bottom + 96,
-                          ),
-                          child: _loadingMore
-                              ? const FrostedLoading()
-                              : _loadMoreError != null
-                              ? _buildLoadMoreRetry(context, scheme)
-                              : (!_hasMore && _subPosts.isNotEmpty)
-                              ? Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      '— 到底了 —',
-                                      style: AppTextStyle.caption1
-                                          .of(context)
-                                          .copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ),
-                                )
-                              : const SizedBox.shrink(),
-                        ),
-                      ),
-                    ],
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   ),
+                ],
+              ),
       ),
     );
   }

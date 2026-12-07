@@ -237,7 +237,7 @@ void main() {
     expect(like.kind, NoticeKind.like);
     expect(like.action, '赞了你的帖子');
 
-    // 再切到「@提到」：三栏各自保活，切回来不重复请求。
+    // 再切到「@提到」：三栏各自保活，切回来先显示缓存并后台查新。
     await tester.tap(find.text('@提到'));
     await tester.pumpAndSettle();
     expect(
@@ -249,8 +249,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       adapter.paths.where((p) => p.contains('agreeme')).length,
-      likeCalls,
-      reason: '切回已加载的分栏不该重新请求',
+      likeCalls + 1,
+      reason: '切回已加载的分栏应该后台查新',
     );
 
     // 第四段是私信。

@@ -13,8 +13,8 @@ import 'models.dart';
 /// 主壳四个一级页面（首页 / 动态 / 消息 / 我的）的本地数据快照缓存。
 ///
 /// 按账号隔离持久化在临时目录 `tieba_tab_cache/` 中：
-/// - 启动或首次切换 Tab 时优先瞬时恢复本地快照，不主动触发网络重载；
-/// - 仅在本地尚无快照时首次拉取，或在用户手动下拉刷新 / 双击底栏刷新时更新。
+/// - 首页、动态、个人页优先恢复快照，可通过手动刷新更新。
+/// - 消息页先展示快照，进入分栏时还会检查新消息。
 class TabSnapshotCache {
   TabSnapshotCache({Future<Directory?> Function()? cacheDirProvider})
     : _cacheDirProvider = cacheDirProvider;

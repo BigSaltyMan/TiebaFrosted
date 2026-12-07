@@ -41,6 +41,18 @@ class FrostedStore extends ChangeNotifier {
 
   /// 供 `context.select` 按标量订阅「经过贴吧」变更。
   int get visitedForumsVersion => _visitedForumsVersion;
+  String get _hiddenKey => 'hidden_recommendations_${activeUid ?? "guest"}';
+  Set<String> get hiddenRecommendations =>
+      (prefs.getStringList(_hiddenKey) ?? const <String>[]).toSet();
+
+  Future<void> setRecommendationHidden(int id, bool hidden) async {
+    final ids = hiddenRecommendations;
+    final changed = hidden ? ids.add('$id') : ids.remove('$id');
+    if (!changed) return;
+    final write = prefs.setStringList(_hiddenKey, ids.toList());
+    notifyListeners();
+    if (!await write) throw StateError('保存隐藏记录失败');
+  }
 
   AccountRecord? get currentAccount {
     if (_activeUid == null || _activeUid!.isEmpty) return null;

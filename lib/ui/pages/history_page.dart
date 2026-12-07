@@ -168,97 +168,110 @@ class _HistoryPageState extends State<HistoryPage> {
               child: _loading
                   ? const FrostedLoading()
                   : _items.isEmpty
-                      ? FrostedEmpty(
-                          title: searching ? '没有匹配的历史记录' : '暂无浏览历史',
-                          message: searching
-                              ? '换个关键词，或切换到另一分类再试'
-                              : null,
-                          icon: searching
-                              ? FrostedGlyphs.search
-                              : FrostedGlyphs.clock,
-                        )
-                      : ListView.separated(
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
-                          padding: EdgeInsets.fromLTRB(
-                            14,
-                            4,
-                            14,
-                            MediaQuery.paddingOf(context).bottom + 24,
-                          ),
-                          itemCount: _items.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: 8),
-                          itemBuilder: (context, idx) {
-                            final item = _items[idx];
-                            return FrostedCard(
-                              onPressed: () {
-                                if (item.type == 1) {
-                                  openForum(context, item.itemId);
-                                } else {
-                                  final tid = int.tryParse(item.itemId) ?? 0;
-                                  if (tid > 0) {
-                                    openThread(
-                                      context,
-                                      threadId: tid,
-                                      forumName: item.extra,
-                                      initialTitle: item.title,
-                                    );
-                                  }
-                                }
-                              },
-                              onLongPress: () async {
-                                await context.read<LocalDb>().deleteHistory(
-                                  item.type,
-                                  item.itemId,
+                  ? FrostedEmpty(
+                      title: searching ? '没有匹配的历史记录' : '暂无浏览历史',
+                      message: searching ? '换个关键词，或切换到另一分类再试' : null,
+                      icon: searching
+                          ? FrostedGlyphs.search
+                          : FrostedGlyphs.clock,
+                    )
+                  : ListView.separated(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: EdgeInsets.fromLTRB(
+                        14,
+                        4,
+                        14,
+                        MediaQuery.paddingOf(context).bottom + 24,
+                      ),
+                      itemCount: _items.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemBuilder: (context, idx) {
+                        final item = _items[idx];
+                        return FrostedCard(
+                          onPressed: () async {
+                            if (item.type == 1) {
+                              openForum(context, item.itemId);
+                            } else {
+                              final tid = int.tryParse(item.itemId) ?? 0;
+                              if (tid > 0) {
+                                await openThread(
+                                  context,
+                                  threadId: tid,
+                                  forumName: item.extra,
+                                  initialTitle: item.title,
                                 );
-                                await _load();
-                              },
-                              child: Row(
-                                children: [
-                                  if (item.type == 1)
-                                    RemoteImage(
-                                      url: item.avatar,
-                                      width: 40,
-                                      height: 40,
-                                      radius: AppCorner.sm + 2,
-                                    )
-                                  else
-                                    Avatar(url: item.avatar, size: 36),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        _highlightedTitle(
-                                          item.title,
-                                          AppTextStyle.subheadline
-                                              .of(context)
-                                              .copyWith(
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                        ),
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          joinMeta([
-                                            item.subtitle,
-                                            formatTiebaTime(item.timestamp),
-                                          ]),
-                                          style: AppTextStyle.caption1
-                                              .of(context)
-                                              .copyWith(
-                                                color: scheme.onSurfaceVariant,
-                                              ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
+                                if (mounted) await _load();
+                              }
+                            }
                           },
-                        ),
+                          onLongPress: () async {
+                            await context.read<LocalDb>().deleteHistory(
+                              item.type,
+                              item.itemId,
+                            );
+                            await _load();
+                          },
+                          child: Row(
+                            children: [
+                              if (item.type == 1)
+                                RemoteImage(
+                                  url: item.avatar,
+                                  width: 40,
+                                  height: 40,
+                                  radius: AppCorner.sm + 2,
+                                )
+                              else
+                                Avatar(url: item.avatar, size: 36),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _highlightedTitle(
+                                      item.title,
+                                      AppTextStyle.subheadline
+                                          .of(context)
+                                          .copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                    if (item.type == 2 && item.postId > 0)
+                                      TextButton(
+                                        onPressed: () async {
+                                          await openThread(
+                                            context,
+                                            threadId: int.parse(item.itemId),
+                                            postId: item.postId,
+                                            initialTitle: item.title,
+                                            forumName: item.extra,
+                                          );
+                                          if (mounted) await _load();
+                                        },
+                                        child: Text(
+                                          '继续读 · 上次看到 ${item.floor} 楼',
+                                        ),
+                                      ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      joinMeta([
+                                        item.subtitle,
+                                        formatTiebaTime(item.timestamp),
+                                      ]),
+                                      style: AppTextStyle.caption1
+                                          .of(context)
+                                          .copyWith(
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
             ),
           ],
         ),
