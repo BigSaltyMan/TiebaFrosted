@@ -176,16 +176,22 @@ jobs:
           package_field() {
             local metadata
             metadata=$("$tools/aapt" dump badging "$1")
-            printf '%s\n' "$metadata" | sed -n "s/^package: .*$2='\([^']*\)'.*/\1/p"
+            printf '%s\n' "$metadata" | sed -n "s/^package:.*[[:space:]]$2='\([^']*\)'.*/\1/p"
+          }
+          require_match() {
+            if [[ "$2" != "$3" ]]; then
+              echo "::error::$1 expected '$3', got '$2'"
+              exit 1
+            fi
           }
           version=$(awk '/^version:/ {print $2}' pubspec.yaml)
           code="${version##*+}"
           [[ "$code" =~ ^[0-9]+$ ]]
           for apk in "$ARM64_APK" "$UNIVERSAL_APK"; do
-            [[ "$(cert_digest "$apk")" == "$EXPECTED_CERT" ]]
-            [[ "$(package_field "$apk" name)" == "com.tiebafrosted.app" ]]
-            [[ "$(package_field "$apk" versionName)" == "${version%%+*}" ]]
-            [[ "$(package_field "$apk" versionCode)" == "$code" ]]
+            require_match "$apk certificate" "$(cert_digest "$apk")" "$EXPECTED_CERT"
+            require_match "$apk name" "$(package_field "$apk" name)" "com.tiebafrosted.app"
+            require_match "$apk versionName" "$(package_field "$apk" versionName)" "${version%%+*}"
+            require_match "$apk versionCode" "$(package_field "$apk" versionCode)" "$code"
           done
           echo "Both APKs use release certificate SHA-256 $EXPECTED_CERT"
           if [[ -n "$UPGRADE_FROM" ]]; then
@@ -196,14 +202,27 @@ jobs:
             digest=$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<< "$baseline")
             curl --fail --silent --show-error --location --retry 3 "$url" -o previous-release.apk
             printf '%s  previous-release.apk\n' "${digest#sha256:}" | sha256sum --check
-            [[ "$(cert_digest previous-release.apk)" == "$EXPECTED_CERT" ]]
-            [[ "$(package_field previous-release.apk name)" == "com.tiebafrosted.app" ]]
+            require_match "$UPGRADE_FROM certificate" "$(cert_digest previous-release.apk)" "$EXPECTED_CERT"
+            require_match "$UPGRADE_FROM package" "$(package_field previous-release.apk name)" "com.tiebafrosted.app"
             old_code=$(package_field previous-release.apk versionCode)
             [[ "$old_code" =~ ^[0-9]+$ ]]
-            (( code > old_code ))
+            if (( code <= old_code )); then
+              echo "::error::Version code $code must be higher than $old_code"
+              exit 1
+            fi
             echo "Verified identical signer and version code $old_code → $code"
           fi
           sha256sum "$ARM64_APK" "$UNIVERSAL_APK" > SHA256SUMS
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TiebaFrosted-${{ steps.meta.outputs.version }}-apks
+          path: |
+            ${{ steps.meta.outputs.apk_arm64 }}
+            ${{ steps.meta.outputs.apk_universal }}
+            SHA256SUMS
+          if-no-files-found: error
 
       - name: Enable Android emulator acceleration
         if: inputs.upgrade_from != ''
@@ -222,16 +241,6 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash tool/verify_android_upgrade.sh previous-release.apk "$UNIVERSAL_APK"
-
-      - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: TiebaFrosted-${{ steps.meta.outputs.version }}-apks
-          path: |
-            ${{ steps.meta.outputs.apk_arm64 }}
-            ${{ steps.meta.outputs.apk_universal }}
-            SHA256SUMS
-          if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
