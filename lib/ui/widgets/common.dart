@@ -1,5 +1,6 @@
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -297,17 +298,14 @@ Future<T?> showFrostedChoices<T>(
                                       : FontWeight.w400,
                                 ),
                           ),
-                          if (c.subtitle != null &&
-                              c.subtitle!.isNotEmpty) ...[
+                          if (c.subtitle != null && c.subtitle!.isNotEmpty) ...[
                             const SizedBox(height: 2),
                             Text(
                               c.subtitle!,
                               style: AppTextStyle.caption1
                                   .of(context)
                                   .copyWith(
-                                    color: context
-                                        .colorScheme
-                                        .onSurfaceVariant,
+                                    color: context.colorScheme.onSurfaceVariant,
                                   ),
                             ),
                           ],
@@ -341,15 +339,75 @@ class FrostedBlurBar extends StatelessWidget {
     final tint = SurfaceLevel.page.colorOf(scheme);
     final blur = context.select<FrostedSettings, bool>((s) => s.blurEffects);
     if (!blur) return ColoredBox(color: tint, child: child);
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-        child: ColoredBox(
-          color: tint.withValues(
-            alpha: scheme.brightness == Brightness.dark ? 0.65 : 0.68,
+    // sigma 12 在高分屏上保持柔和毛玻璃感，同时显著降低逐帧回读模糊开销；
+    // 外层隔离 RepaintBoundary，阻断顶/底栏与下方列表的重绘扩散。
+    return RepaintBoundary(
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          child: ColoredBox(
+            color: tint.withValues(
+              alpha: scheme.brightness == Brightness.dark ? 0.72 : 0.76,
+            ),
+            child: child,
           ),
-          child: child,
         ),
+      ),
+    );
+  }
+}
+
+/// 可滑出隐藏的栏壳：完全移出视口后自动 [Offstage]，把内部 [BackdropFilter] /
+/// 液态玻璃从合成树中撤掉，避免隐藏期间仍参与每帧光栅合成。
+class FrostedSlideHidden extends StatefulWidget {
+  const FrostedSlideHidden({
+    super.key,
+    required this.hidden,
+    required this.child,
+    this.offset = const Offset(0, -1),
+    this.duration = const Duration(milliseconds: 220),
+    this.curve = Curves.easeOutCubic,
+  });
+
+  final bool hidden;
+  final Widget child;
+  final Offset offset;
+  final Duration duration;
+  final Curve curve;
+
+  @override
+  State<FrostedSlideHidden> createState() => _FrostedSlideHiddenState();
+}
+
+class _FrostedSlideHiddenState extends State<FrostedSlideHidden> {
+  late bool _offstage = widget.hidden;
+
+  @override
+  void didUpdateWidget(covariant FrostedSlideHidden oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.hidden && _offstage) {
+      _offstage = false;
+    } else if (widget.hidden &&
+        widget.duration == Duration.zero &&
+        !_offstage) {
+      _offstage = true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Offstage(
+      offstage: _offstage,
+      child: AnimatedSlide(
+        offset: widget.hidden ? widget.offset : Offset.zero,
+        duration: widget.duration,
+        curve: widget.curve,
+        onEnd: () {
+          if (widget.hidden && !_offstage && mounted) {
+            setState(() => _offstage = true);
+          }
+        },
+        child: widget.child,
       ),
     );
   }
@@ -366,6 +424,7 @@ class FrostedAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.centerTitle = false,
     this.hidden = false,
     this.bindChrome = false,
+    this.hiddenListenable,
   });
 
   final Widget? title;
@@ -379,44 +438,55 @@ class FrostedAppBar extends StatelessWidget implements PreferredSizeWidget {
   /// 为 true 时内部自动订阅 [ChromeController.hidden]，避免主页面滚动隐藏顶栏时重建整个列表树。
   final bool bindChrome;
 
+  /// 页内局部隐藏状态监听（如帖子详情页）：切换显隐时仅重建顶栏本身，不触发页面列表重建。
+  final ValueListenable<bool>? hiddenListenable;
+
   @override
   Size get preferredSize => Size.fromHeight(toolbarHeight ?? pageToolbarHeight);
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _wrapHidden(BuildContext context, bool isHidden, Widget bar) {
     final disabled = context.disableAnimations;
-    final isHidden = bindChrome
-        ? context.select<ChromeController, bool>((c) => c.hidden)
-        : hidden;
     return IgnorePointer(
       ignoring: isHidden,
-      child: AnimatedSlide(
-        offset: isHidden ? const Offset(0, -1) : Offset.zero,
+      child: FrostedSlideHidden(
+        hidden: isHidden,
         duration: disabled ? Duration.zero : const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
-        child: AnimatedOpacity(
-          opacity: isHidden ? 0 : 1,
-          duration: disabled
-              ? Duration.zero
-              : const Duration(milliseconds: 160),
-          child: FrostedBlurBar(
-            child: AppBar(
-              leading: leading,
-              title: title,
-              actions: actions,
-              centerTitle: centerTitle,
-              titleTextStyle: titleTextStyle,
-              toolbarHeight: toolbarHeight,
-              clipBehavior: Clip.none,
-            ),
-          ),
-        ),
+        child: bar,
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final bar = FrostedBlurBar(
+      child: AppBar(
+        leading: leading,
+        title: title,
+        actions: actions,
+        centerTitle: centerTitle,
+        titleTextStyle: titleTextStyle,
+        toolbarHeight: toolbarHeight,
+        clipBehavior: Clip.none,
+      ),
+    );
+    final listenable = hiddenListenable;
+    if (listenable != null) {
+      return ValueListenableBuilder<bool>(
+        valueListenable: listenable,
+        child: bar,
+        builder: (context, isHidden, child) =>
+            _wrapHidden(context, isHidden, child!),
+      );
+    }
+    final isHidden = bindChrome
+        ? context.select<ChromeController, bool>((c) => c.hidden)
+        : hidden;
+    return _wrapHidden(context, isHidden, bar);
+  }
 }
 
-/// 上下栏滑动隐藏触发器（复刻 Hobo/Bifu 手感）。
+/// 上下栏滑动隐藏触发器（带方向累积迟滞防抖，消除手指微抖导致的顶/底栏抽搐）。
 class ChromeScrollListener extends StatefulWidget {
   const ChromeScrollListener({
     super.key,
@@ -438,33 +508,60 @@ class ChromeScrollListener extends StatefulWidget {
 }
 
 class _ChromeScrollListenerState extends State<ChromeScrollListener> {
+  static const _hideThreshold = 24.0;
+  static const _showThreshold = -16.0;
+
   double _lastPixels = 0;
+  double _scrollAccum = 0;
 
   @override
   void didUpdateWidget(ChromeScrollListener oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 开关一关就立刻把栏放回来，不用等下一次滚动。
-    if (oldWidget.enabled && !widget.enabled) widget.onHiddenChanged(false);
+    if (oldWidget.enabled && !widget.enabled) {
+      _scrollAccum = 0;
+      widget.onHiddenChanged(false);
+    }
   }
 
   bool _onNotification(ScrollNotification notification) {
     if (!widget.enabled) {
+      _scrollAccum = 0;
       widget.onHiddenChanged(false);
       return false;
     }
     if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollUpdateNotification) {
-      final pixels = notification.metrics.pixels;
-      final delta = pixels - _lastPixels;
+    if (notification is ScrollStartNotification) {
+      _lastPixels = notification.metrics.pixels;
+      _scrollAccum = 0;
+    } else if (notification is ScrollUpdateNotification) {
+      final metrics = notification.metrics;
+      final pixels = metrics.pixels;
+      final delta = notification.scrollDelta ?? (pixels - _lastPixels);
       _lastPixels = pixels;
       if (pixels <= 8) {
+        _scrollAccum = 0;
         widget.onHiddenChanged(false);
-      } else if (delta > 0.5 && pixels > widget.hideAfterPixels) {
+        return false;
+      }
+      if (pixels < metrics.minScrollExtent ||
+          pixels > metrics.maxScrollExtent) {
+        _scrollAccum = 0;
+        return false;
+      }
+      if ((delta > 0 && _scrollAccum < 0) || (delta < 0 && _scrollAccum > 0)) {
+        _scrollAccum = 0;
+      }
+      _scrollAccum += delta;
+      if (_scrollAccum > _hideThreshold && pixels > widget.hideAfterPixels) {
+        _scrollAccum = 0;
         widget.onHiddenChanged(true);
-      } else if (delta < -0.5) {
+      } else if (_scrollAccum < _showThreshold) {
+        _scrollAccum = 0;
         widget.onHiddenChanged(false);
       }
     } else if (notification is ScrollEndNotification) {
+      _scrollAccum = 0;
       if (notification.metrics.pixels <= 8) {
         widget.onHiddenChanged(false);
       }
@@ -494,6 +591,7 @@ class FrostedPage extends StatelessWidget {
     this.footHidden = false,
     this.centerTitle = false,
     this.hidden = false,
+    this.hiddenListenable,
     this.resizeToAvoidBottomInset,
   });
 
@@ -511,6 +609,9 @@ class FrostedPage extends StatelessWidget {
   final bool footHidden;
   final bool centerTitle;
   final bool hidden;
+
+  /// 局部驱动顶栏与底栏同步滑出隐藏，避免滚动显隐时触发整页重建。
+  final ValueListenable<bool>? hiddenListenable;
   final bool? resizeToAvoidBottomInset;
 
   @override
@@ -531,8 +632,11 @@ class FrostedPage extends StatelessWidget {
         actions: actions,
         centerTitle: centerTitle,
         hidden: hidden,
+        hiddenListenable: hiddenListenable,
       ),
       body: body,
+      // [hiddenListenable] 只收顶栏：底栏常驻，滚动时不让它滑走
+      // （帖子详情页的回复入口、吧内排序都在底栏上）。
       foot: foot,
       footHidden: footHidden,
       footActions: footActions,
@@ -557,8 +661,12 @@ class FrostedBackButton extends StatelessWidget {
 
 double pageTopInset(BuildContext context) => context.appBarInset + 8;
 
-double pageBottomInset(BuildContext context) =>
-    NavigationDock.insetOf(context) + 24;
+/// 底部导航占掉的高度：手机是悬浮底栏，平板是左侧侧栏（底部只剩手势条）。
+double shellBottomInset(BuildContext context) => context.usesNavigationRail
+    ? MediaQuery.paddingOf(context).bottom
+    : NavigationDock.insetOf(context);
+
+double pageBottomInset(BuildContext context) => shellBottomInset(context) + 24;
 
 /// 遵循 SurfaceLevel 递增规则的超椭圆卡片。
 class FrostedCard extends StatelessWidget {
@@ -637,6 +745,7 @@ class FrostedTag extends StatelessWidget {
     final text = Text(
       label,
       maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: AppTextStyle.caption2
           .of(context)
           .copyWith(color: fg, fontWeight: FontWeight.w600),
@@ -649,7 +758,8 @@ class FrostedTag extends StatelessWidget {
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                text,
+                // 被放进 Flexible 压缩时要能收缩，否则带图标的标签会顶出边界。
+                Flexible(child: text),
                 const SizedBox(width: 2),
                 GlyphIcon(icon!, size: 10, color: fg),
               ],
@@ -708,10 +818,7 @@ class FrostedEmpty extends StatelessWidget {
                     .copyWith(color: context.colorScheme.onSurfaceVariant),
               ),
             ],
-            if (action != null) ...[
-              const SizedBox(height: 16),
-              action!,
-            ],
+            if (action != null) ...[const SizedBox(height: 16), action!],
           ],
         ),
       ),

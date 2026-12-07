@@ -5,6 +5,9 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import 'core/platform.dart';
+import 'data/im_center.dart';
+import 'data/im_socket.dart';
 import 'data/local_db.dart';
 import 'data/media_saver.dart';
 import 'data/notice_center.dart';
@@ -13,9 +16,14 @@ import 'data/settings.dart';
 import 'data/store.dart';
 import 'data/updater.dart';
 import 'ui/chrome.dart';
+import 'ui/desktop_shortcuts.dart';
 import 'ui/localizations.dart';
+import 'ui/right_click_long_press.dart';
 import 'ui/shell.dart';
 import 'ui/theme.dart';
+
+/// 桌面形态判定见 `core/platform.dart`；这里转出，页面侧照旧只 import app.dart。
+export 'core/platform.dart' show frostedIsAndroid, frostedIsDesktop;
 
 class _FrostedScrollBehavior extends ScrollBehavior {
   const _FrostedScrollBehavior();
@@ -41,6 +49,8 @@ class TiebaFrostedApp extends StatefulWidget {
     required this.mediaSaver,
     required this.repo,
     required this.updater,
+    this.autoConnectIm = false,
+    this.imWsConnector,
   });
 
   final FrostedSettings settings;
@@ -50,12 +60,19 @@ class TiebaFrostedApp extends StatefulWidget {
   final TiebaRepo repo;
   final FrostedUpdater updater;
 
+  /// 冷启动时是否自动建立私信 WebSocket 长连接（生产入口 `main.dart` 开启，单测默认关闭以免外联）。
+  final bool autoConnectIm;
+  final ImWebSocketConnector? imWsConnector;
+
   @override
   State<TiebaFrostedApp> createState() => _TiebaFrostedAppState();
 }
 
 class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
   final Map<String, ThemeData> _themes = {};
+
+  /// 桌面快捷键要能返回上一页，得拿到根 Navigator。
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Timer? _hueTimer;
   Color? _monetLight;
   Color? _monetDark;
@@ -151,42 +168,96 @@ class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
             store: widget.store,
           ),
         ),
+        // 本地私信中枢：WS 长连接、收件箱增量同步、SQLite 持久化与实时横幅。
+        ChangeNotifierProvider<ImCenter>(
+          create: (_) => ImCenter(
+            repo: widget.repo,
+            store: widget.store,
+            db: widget.db,
+            device: widget.repo.api.device,
+            wsConnector: widget.imWsConnector,
+            autoConnect: widget.autoConnectIm,
+          ),
+        ),
         ChangeNotifierProvider<ChromeController>(
           create: (_) => ChromeController(),
         ),
       ],
-      child: Consumer<FrostedSettings>(
-        builder: (context, settings, _) {
-          final themeMode = switch (settings.darkMode) {
-            1 => ThemeMode.light,
-            2 => ThemeMode.dark,
-            _ => ThemeMode.system,
-          };
-          return PrismApp(
-            title: 'TiebaFrosted',
-            debugShowCheckedModeBanner: false,
-            theme: _themeFor(Brightness.light),
-            darkTheme: _themeFor(Brightness.dark),
-            themeMode: themeMode,
-            textScale: settings.fontScale,
-            minTextScale: 0.85,
-            maxTextScale: 1.3,
-            liquidGlass: settings.liquidGlassQuality,
-            localizationsDelegates: FrostedUiLocalizations.delegates,
-            supportedLocales: const [Locale('zh', 'CN')],
-            locale: const Locale('zh', 'CN'),
-            builder: (context, child) => ScrollConfiguration(
-              behavior: const _FrostedScrollBehavior(),
-              child: ViewScope(
-                size: MediaQuery.sizeOf(context),
-                isMobile: true,
-                child: child ?? const SizedBox.shrink(),
-              ),
+      child:
+          Selector<
+            FrostedSettings,
+            ({
+              int darkMode,
+              int accentColor,
+              ColorStyle colorStyle,
+              double fontScale,
+              LiquidGlassLevel liquidGlass,
+            })
+          >(
+            selector: (_, s) => (
+              darkMode: s.darkMode,
+              accentColor: s.accentColor,
+              colorStyle: s.colorStyle,
+              fontScale: s.fontScale,
+              liquidGlass: s.liquidGlass,
             ),
-            home: const FrostedShell(),
-          );
-        },
-      ),
+            child: const FrostedShell(),
+            builder: (context, slice, shell) {
+              final themeMode = switch (slice.darkMode) {
+                1 => ThemeMode.light,
+                2 => ThemeMode.dark,
+                _ => ThemeMode.system,
+              };
+              final liquidGlass = switch (slice.liquidGlass) {
+                LiquidGlassLevel.off => null,
+                LiquidGlassLevel.standard => LiquidGlassQuality.standard,
+                LiquidGlassLevel.ultra => LiquidGlassQuality.ultra,
+              };
+              return PrismApp(
+                title: 'TiebaFrosted',
+                navigatorKey: _navigatorKey,
+                debugShowCheckedModeBanner: false,
+                theme: _themeFor(Brightness.light),
+                darkTheme: _themeFor(Brightness.dark),
+                themeMode: themeMode,
+                textScale: slice.fontScale,
+                minTextScale: 0.85,
+                maxTextScale: 1.3,
+                liquidGlass: liquidGlass,
+                localizationsDelegates: FrostedUiLocalizations.delegates,
+                supportedLocales: const [Locale('zh', 'CN')],
+                locale: const Locale('zh', 'CN'),
+                builder: (context, child) {
+                  final size = MediaQuery.sizeOf(context);
+                  // 桌面窗口拉窄到手机宽度（< 600dp）时按手机口径走：弹窗变全屏
+                  // sheet、顶栏走紧凑版、底栏替代侧栏；拉宽回去自动切回平板口径
+                  // （≥ 720 再打开双栏）。
+                  // 手机 / 平板仍始终是手机口径的弹窗（平板是触屏大屏，不是桌面）。
+                  final mobile = !frostedIsDesktop ||
+                      size.width < tabletMinShortestSide;
+                  final content = ViewScope(
+                    size: size,
+                    isMobile: mobile,
+                    child: child ?? const SizedBox.shrink(),
+                  );
+                  if (frostedIsDesktop) {
+                    // 桌面沿用 PrismApp 外层那套 BaseScrollBehavior：dragDevices
+                    // 含鼠标、Scrollbar.ambient 常显。这里的手机行为（Clamping +
+                    // 关掉 overscroll）会把滚动条一起吃掉。
+                    return DesktopShortcuts(
+                      navigatorKey: _navigatorKey,
+                      child: RightClickLongPress(child: content),
+                    );
+                  }
+                  return ScrollConfiguration(
+                    behavior: const _FrostedScrollBehavior(),
+                    child: content,
+                  );
+                },
+                home: shell,
+              );
+            },
+          ),
     );
   }
 }

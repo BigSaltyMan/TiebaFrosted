@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -8,12 +9,12 @@ import 'package:provider/provider.dart';
 
 import '../../core/html_text.dart';
 import '../../data/models.dart';
-import '../../data/native_channels.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
 import '../../data/store.dart';
 import '../chrome.dart';
 import '../routes.dart';
+import '../share.dart';
 import '../theme.dart';
 import '../thread_images.dart';
 import '../widgets/common.dart';
@@ -69,15 +70,19 @@ class _ThreadPageState extends State<ThreadPage> {
 
   /// 本页自己的顶栏/底栏收起状态。
   ///
-  /// 不复用全局 [ChromeController]：那样滚动详情页会把主壳底栏一起藏掉，
-  /// 返回时还得靠 dispose 复位，容易留下脏状态。
-  bool _barHidden = false;
+  /// 用局部 ValueNotifier 驱动顶/底栏滑出隐藏，切换显隐时不重建帖子列表树；
+  /// 同时不复用全局 [ChromeController]，避免滚动详情页藏掉主壳底栏。
+  final ValueNotifier<bool> _barHidden = ValueNotifier<bool>(false);
   TiebaPageInfo _pageInfo = const TiebaPageInfo();
   TiebaPost? _firstFloor;
   List<TiebaPost> _posts = [];
   String _tbs = '';
 
   int _sortType = 0; // 0=正序, 1=倒序, 2=热门
+
+  /// 默认排序只采纳一次：进页面取设置里的「评论区默认排序」，之后用户在本帖
+  /// 底栏临时切换不再跟随设置，也不会把临时选择写回设置。
+  bool _sortSeeded = false;
   bool _seeLz = false;
   int _currentPage = 1;
 
@@ -120,22 +125,42 @@ class _ThreadPageState extends State<ThreadPage> {
   /// pb/page 的 `pid` 只是「从这条之后开始」的游标，`jumpfloor` 对后面的页
   /// 也不生效，所以先用楼层接口把 pid 解析成楼层号，再按楼层号二分出页码。
   Future<void> _initialLoad() async {
+    _seedCommentSort();
     final postId = widget.initialPostId ?? 0;
     if (postId <= 0) {
-      await _load(page: 1, reset: true);
+      // 默认倒序时从最后一页进，直接就是最新回复；正序 / 最热从第一页。
+      var page = 1;
+      if (_sortType == 1) {
+        page = await _resolveLastPage();
+        if (!mounted) return;
+      }
+      await _load(page: page, reset: true);
       return;
     }
+    // 倒序从最后一页进，才落在最新回复；先按默认排序定位页码。
     final resolved = await _resolveTarget(postId);
     if (!mounted) return;
+    _jumpPostId = resolved.postId;
     if (resolved.floor <= 0) {
       // 拿不到楼层就退回按 pid 拉取，至少能落在附近。
       await _load(page: 1, postId: postId, reset: true);
       return;
     }
-    _jumpPostId = resolved.postId;
     final page = await _locatePageForFloor(resolved.floor);
     if (!mounted) return;
     await _load(page: page, jumpFloorNum: resolved.floor, reset: true);
+  }
+
+  /// 采纳设置里的「评论区默认排序」。
+  ///
+  /// 跳楼进来（`initialPostId > 0`）时不动排序：那是「去看这条回复」，
+  /// 楼层号在正序里才有意义，套上倒序会让定位绕一大圈还可能落错页。
+  void _seedCommentSort() {
+    if (_sortSeeded) return;
+    _sortSeeded = true;
+    if (widget.initialPostId != null && widget.initialPostId! > 0) return;
+    final configured = context.read<FrostedSettings>().commentDefaultSort;
+    if (configured >= 0 && configured <= 2) _sortType = configured;
   }
 
   Future<({int floor, int postId})> _resolveTarget(int postId) async {
@@ -152,6 +177,27 @@ class _ThreadPageState extends State<ThreadPage> {
       // 忽略：走 pid 兜底
     }
     return (floor: 0, postId: 0);
+  }
+
+  /// 倒序起步时先问一次总页数，直接落在最后一页。
+  ///
+  /// 先拉第 1 页只为拿 `total_page`（顺带把主楼拿到手），失败就退回第 1 页，
+  /// 至少不会卡住。
+  Future<int> _resolveLastPage() async {
+    try {
+      final res = await context.read<TiebaRepo>().getThreadPage(
+        threadId: widget.threadId,
+        page: 1,
+        seeLz: _seeLz,
+        sortType: _sortType,
+        forumId: _forum.id > 0 ? _forum.id : widget.forumId,
+        mark: widget.fromStore,
+      );
+      final total = res.page.effectiveTotalPage;
+      return total > 1 ? total : 1;
+    } on Object {
+      return 1;
+    }
   }
 
   /// 按楼层号找出它所在的页码：楼层在页内递增，直接二分。
@@ -231,21 +277,26 @@ class _ThreadPageState extends State<ThreadPage> {
     }
   }
 
-  /// 首屏渲染后把回复区顶到可视区顶部。
+  /// 把回复区顶到可视区顶部（首次聚焦回复区或切换排序时用）。
   ///
   /// 用 [_repliesKey] 的偏移量而不是估算高度：主楼长短差别很大，估算会飘。
   void _scrollToReplies() {
+    _barHidden.value = false;
     final ctx = _repliesKey.currentContext;
     if (ctx == null || !_scroll.hasClients) return;
     final box = ctx.findRenderObject();
     if (box is! RenderBox) return;
-    final target = _scroll.offset + box.localToGlobal(Offset.zero).dy -
-        pageTopInset(context) - 8;
+    final target =
+        _scroll.offset +
+        box.localToGlobal(Offset.zero).dy -
+        pageTopInset(context) -
+        8;
     _scroll.jumpTo(target.clamp(0.0, _scroll.position.maxScrollExtent));
   }
 
   @override
   void dispose() {
+    _barHidden.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -257,14 +308,27 @@ class _ThreadPageState extends State<ThreadPage> {
   bool get _hasMoreInDirection =>
       _isDesc ? _currentPage > 1 : _pageInfo.hasMoreAfter(_currentPage);
 
+  bool _loadMoreQueued = false;
+
   void _onScroll() {
-    if (!_scroll.hasClients) return;
+    if (!_scroll.hasClients || _loadMoreQueued) return;
     if (_scroll.offset < _scroll.position.maxScrollExtent - 360) return;
     if (_loading || _loadingMore || _loadMoreError != null) return;
     if (!_hasMoreInDirection) return;
-    unawaited(
-      _load(page: _isDesc ? _currentPage - 1 : _currentPage + 1, reset: false),
-    );
+    _loadMoreQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadMoreQueued = false;
+      if (!mounted || _loading || _loadingMore || _loadMoreError != null) {
+        return;
+      }
+      if (!_hasMoreInDirection) return;
+      unawaited(
+        _load(
+          page: _isDesc ? _currentPage - 1 : _currentPage + 1,
+          reset: false,
+        ),
+      );
+    });
   }
 
   /// 往上补一页更早的楼层（跳楼进来时用）。
@@ -309,6 +373,7 @@ class _ThreadPageState extends State<ThreadPage> {
     int postId = 0,
     int jumpFloorNum = 0,
     required bool reset,
+    bool scrollToReplies = false,
   }) async {
     if (reset) {
       setState(() {
@@ -365,7 +430,11 @@ class _ThreadPageState extends State<ThreadPage> {
         _loading = false;
         _loadingMore = false;
       });
-      if (reset && widget.focusReplies && !_focusedReplies) {
+      if (scrollToReplies) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToReplies();
+        });
+      } else if (reset && widget.focusReplies && !_focusedReplies) {
         _focusedReplies = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _scrollToReplies();
@@ -492,7 +561,7 @@ class _ThreadPageState extends State<ThreadPage> {
     setState(() {
       _thread = _thread.copyWith(collectStatus: nextCollect ? 1 : 0);
     });
-    HapticFeedback.lightImpact();
+    Haptics.lightImpact();
     try {
       await context.read<TiebaRepo>().toggleThreadStore(
         threadId: widget.threadId,
@@ -545,10 +614,8 @@ class _ThreadPageState extends State<ThreadPage> {
   }
 
   /// 整条帖子（主楼 + 已加载楼层）的图片，按楼层顺序摊平。
-  List<RichImageNode> get _threadImages => imagesInPosts([
-    ?_firstFloor,
-    ..._posts,
-  ]);
+  List<RichImageNode> get _threadImages =>
+      imagesInPosts([?_firstFloor, ..._posts]);
 
   /// 点任意一张图都进同一个看图页：左右滑就是按楼层顺序翻完整条帖子。
   void _openThreadImage(List<RichImageNode> images, int index) {
@@ -671,7 +738,8 @@ class _ThreadPageState extends State<ThreadPage> {
         await Clipboard.setData(ClipboardData(text: url));
         if (mounted) showFrostedToast(context, '已复制链接');
       case 'share':
-        await NativeChannels.shareText(
+        await shareOrCopyText(
+          context,
           '${_thread.displayTitle}\n$url',
           subject: _thread.displayTitle,
         );
@@ -754,7 +822,8 @@ class _ThreadPageState extends State<ThreadPage> {
         // 首楼的标题并进了正文首行，复制时按「标题 + 正文」拼回去。
         await _copyPost(post);
       case 'copy':
-        final link = 'https://tieba.baidu.com/p/${widget.threadId}?pid=${post.id}';
+        final link =
+            'https://tieba.baidu.com/p/${widget.threadId}?pid=${post.id}';
         await Clipboard.setData(ClipboardData(text: link));
         if (mounted) showFrostedToast(context, '已复制楼层链接');
       case 'report':
@@ -776,10 +845,7 @@ class _ThreadPageState extends State<ThreadPage> {
   String _copyTextOf(TiebaPost post) {
     final body = richTextToPlainText(post.content);
     if (post.floor != 1) return body;
-    return [
-      _thread.displayTitle,
-      body,
-    ].where((e) => e.isNotEmpty).join('\n');
+    return [_thread.displayTitle, body].where((e) => e.isNotEmpty).join('\n');
   }
 
   /// 打开「复制」面板：正文可长按框选，也可以一键复制全部。
@@ -899,9 +965,7 @@ class _ThreadPageState extends State<ThreadPage> {
             ? GlyphIcon(
                 FrostedGlyphs.bookmark,
                 size: 20,
-                color: _thread.isCollected
-                    ? scheme.primary
-                    : scheme.onSurface,
+                color: _thread.isCollected ? scheme.primary : scheme.onSurface,
                 fill: _thread.isCollected ? 1 : 0,
               )
             : IconTheme(
@@ -931,8 +995,36 @@ class _ThreadPageState extends State<ThreadPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    final settings = context.watch<FrostedSettings>();
-    final replyEnabled = !settings.hideReplyComposer;
+    final (
+      :hideReplyComposer,
+      :hideReply,
+      :autoHideBars,
+      :commentStyle,
+      :showUsername,
+      :hideMedia,
+    ) = context
+        .select<
+          FrostedSettings,
+          ({
+            bool hideReplyComposer,
+            bool hideReply,
+            bool autoHideBars,
+            CommentStyle commentStyle,
+            bool showUsername,
+            bool hideMedia,
+          })
+        >(
+          (s) => (
+            hideReplyComposer: s.hideReplyComposer,
+            hideReply: s.hideReply,
+            autoHideBars: s.topBarHidesOnScroll,
+            commentStyle: s.commentStyle,
+            showUsername: s.showBothUsernameAndNickname,
+            hideMedia: s.hideMedia,
+          ),
+        );
+    final topBarHidesOnScroll = autoHideBars;
+    final replyEnabled = !hideReplyComposer;
     final title = _effectiveForumName.isNotEmpty
         ? '$_effectiveForumName吧'
         : '帖子详情';
@@ -940,8 +1032,7 @@ class _ThreadPageState extends State<ThreadPage> {
     return FrostedPage(
       title: title,
       centerTitle: true,
-      hidden: _barHidden,
-      footHidden: _barHidden,
+      hiddenListenable: _barHidden,
       titleWidget: _ForumTitlePill(
         forumName: _effectiveForumName,
         avatar: _effectiveForumAvatar,
@@ -954,40 +1045,73 @@ class _ThreadPageState extends State<ThreadPage> {
                 initialAvatar: _effectiveForumAvatar,
               ),
       ),
-      // 收藏 / 只看楼主 / 更多 已下移到回复区那一行；「隐藏回复」时回复区整块不渲染，
+      // 收藏 / 只看楼主 / 更多 已下移到底栏；「隐藏回复」时回复区整块不渲染，
       // 动作仍留在顶栏，否则帖内就没有入口了。
-      actions: settings.hideReply ? _threadActions(scheme) : const [],
+      actions: hideReply ? _threadActions(scheme) : const [],
       foot: _BottomReplyBar(
-        replyCount: _thread.replyNum,
-        currentPage: _currentPage,
-        totalPage: _pageInfo.effectiveTotalPage,
-        replyEnabled: replyEnabled,
+        replyEnabled: replyEnabled && !hideReply,
         onReplyTap: () => _openReplyEditor(),
-        onPageTap: _showThreadActions,
+        actions: hideReply ? const [] : _threadActions(scheme),
+        sortValue: hideReply ? null : _sortType,
+        sortOptions: _sortOptions,
+        onSortChanged: _changeSort,
       ),
       body: ChromeScrollListener(
-        enabled: settings.autoHideBars,
+        // 底栏不参与滚动隐藏，这里只管顶栏。
+        enabled: topBarHidesOnScroll,
         onHiddenChanged: (hidden) {
-          if (mounted && hidden != _barHidden) {
-            setState(() => _barHidden = hidden);
+          if (mounted && hidden != _barHidden.value) {
+            _barHidden.value = hidden;
           }
         },
         child: FrostedRefresh(
           topInset: pageTopInset(context),
           onRefresh: () => _load(page: 1, reset: true),
-          child: _buildBody(context, scheme, settings),
+          child: _buildBody(
+            context,
+            scheme,
+            hideReply: hideReply,
+            replyEnabled: replyEnabled,
+            commentStyle: commentStyle,
+            showUsername: showUsername,
+            hideMedia: hideMedia,
+          ),
         ),
       ),
     );
   }
 
+  /// 排序选项：底部弹出菜单与宽屏分段控件共用同一份。
+  static const List<(int, String)> _sortOptions = [
+    (0, '正序'),
+    (1, '倒序'),
+    (2, '热门'),
+  ];
+
+  void _changeSort(int v) {
+    if (v == _sortType) return;
+    _jumpPostId = 0;
+    setState(() {
+      _sortType = v;
+      _posts = [];
+    });
+    _scrollToReplies();
+    // 倒序从最后一页进，直接就是最新回复；正序/热门从第一页。
+    final last = _pageInfo.effectiveTotalPage;
+    final target = v == 1 && last > 0 ? last : 1;
+    unawaited(_load(page: target, reset: true, scrollToReplies: true));
+  }
+
   Widget _buildBody(
     BuildContext context,
-    ColorScheme scheme,
-    FrostedSettings settings,
-  ) {
+    ColorScheme scheme, {
+    required bool hideReply,
+    required bool replyEnabled,
+    required CommentStyle commentStyle,
+    required bool showUsername,
+    required bool hideMedia,
+  }) {
     final top = pageTopInset(context);
-    final replyEnabled = !settings.hideReplyComposer;
     if (_loading && _firstFloor == null && _posts.isEmpty) {
       return FeedSkeletonList(topInset: top, count: 4);
     }
@@ -1006,6 +1130,7 @@ class _ThreadPageState extends State<ThreadPage> {
     final bottomPad = MediaQuery.paddingOf(context).bottom + 96;
     return CustomScrollView(
       controller: _scroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       slivers: [
         SliverPadding(
           padding: EdgeInsets.fromLTRB(14, top + 8, 14, 0),
@@ -1022,6 +1147,9 @@ class _ThreadPageState extends State<ThreadPage> {
                     replyCount: _thread.replyNum,
                     // 标题并进主楼正文首行，不再单独占一块。
                     leadingTitle: _thread.displayTitle,
+                    commentStyle: commentStyle,
+                    showUsername: showUsername,
+                    hideMedia: hideMedia,
                     onAuthorTap: _firstFloor!.author.id > 0
                         ? () => openUserProfile(
                             context,
@@ -1050,10 +1178,7 @@ class _ThreadPageState extends State<ThreadPage> {
                   _PollCard(
                     poll: _thread.poll!,
                     onVote: (optionIds) async {
-                      if (!await ensureLoggedIn(
-                        context,
-                        reason: '登录后即可参与投票',
-                      )) {
+                      if (!await ensureLoggedIn(context, reason: '登录后即可参与投票')) {
                         return;
                       }
                       if (!context.mounted) return;
@@ -1081,45 +1206,25 @@ class _ThreadPageState extends State<ThreadPage> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                if (!settings.hideReply) ...[
-                  Row(
-                    key: _repliesKey,
-                    children: [
-                      ..._threadActions(scheme),
-                      const Spacer(),
-                      SizedBox(
-                        width: 176,
-                        child: FrostedSegmentedControl<int>(
-                          value: _sortType,
-                          onChanged: (v) {
-                            if (v == _sortType) return;
-                            setState(() {
-                              _sortType = v;
-                              _posts = [];
-                            });
-                            if (_scroll.hasClients) _scroll.jumpTo(0);
-                            // 倒序从最后一页进，直接就是最新回复；正序/热门从第一页。
-                            final last = _pageInfo.effectiveTotalPage;
-                            final target = v == 1 && last > 0 ? last : 1;
-                            unawaited(_load(page: target, reset: true));
-                          },
-                          segments: const [
-                            (0, '正序'),
-                            (1, '倒序'),
-                            (2, '热门'),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                ],
+                // 只看楼主 / 收藏 / 更多 与 正序/倒序/热门 已下移到底栏，
+                // 这里只留一个锚点，滚动定位「回复区顶部」还靠它。
+                if (!hideReply) SizedBox(height: 0, key: _repliesKey),
               ],
             ),
           ),
         ),
-        if (!settings.hideReply) ...[
-          if (_posts.isEmpty && !_loading)
+        if (!hideReply) ...[
+          if (_posts.isEmpty && _loading)
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: (MediaQuery.sizeOf(context).height - top - 160).clamp(
+                  180.0,
+                  double.infinity,
+                ),
+                child: const FrostedLoading(),
+              ),
+            )
+          else if (_posts.isEmpty && !_loading)
             const SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 14, vertical: 36),
@@ -1136,9 +1241,7 @@ class _ThreadPageState extends State<ThreadPage> {
               sliver: SliverList.separated(
                 itemCount: _posts.length,
                 separatorBuilder: (_, _) => SizedBox(
-                  height: settings.commentStyle == CommentStyle.merged
-                      ? 18
-                      : 10,
+                  height: commentStyle == CommentStyle.merged ? 18 : 10,
                 ),
                 itemBuilder: (context, i) {
                   final post = _posts[i];
@@ -1146,6 +1249,9 @@ class _ThreadPageState extends State<ThreadPage> {
                     key: ValueKey('post-${post.id}'),
                     post: post,
                     lzUserId: _lzUserId,
+                    commentStyle: commentStyle,
+                    showUsername: showUsername,
+                    hideMedia: hideMedia,
                     onAuthorTap: post.author.id > 0
                         ? () => openUserProfile(
                             context,
@@ -1224,78 +1330,222 @@ class _ThreadPageState extends State<ThreadPage> {
   }
 }
 
+/// 帖子页底栏：回复入口居中，帖内动作在左、排序在右。
+///
+/// 底栏不随滚动隐藏（顶栏可以），所以这里不接任何 `hiddenListenable`。
+///
+/// 宽屏一行：动作、居中的回复框、右侧分段排序。
+/// 窄屏同样一行，但排序换成弹出式（一颗显示当前排序的按钮），
+/// 回复框收成「发言」按钮——三段并排在手机上会把文字挤没。
 class _BottomReplyBar extends StatelessWidget {
   const _BottomReplyBar({
-    required this.replyCount,
-    required this.currentPage,
-    required this.totalPage,
+    required this.replyEnabled,
     required this.onReplyTap,
-    required this.onPageTap,
-    this.replyEnabled = true,
+    required this.actions,
+    required this.sortValue,
+    required this.sortOptions,
+    required this.onSortChanged,
   });
 
-  final int replyCount;
-  final int currentPage;
-  final int totalPage;
-  final VoidCallback onReplyTap;
-  final VoidCallback onPageTap;
-
-  /// 「隐藏回帖功能」关掉时只留翻页胶囊，不再摆一个点了没用的输入条。
+  /// 「隐藏回帖功能」关掉时只留动作与排序，不再摆一个点了没用的输入条。
   final bool replyEnabled;
+  final VoidCallback onReplyTap;
+
+  /// 只看楼主 / 收藏 / 更多。
+  final List<Widget> actions;
+
+  /// 当前排序；「隐藏回复」时为 null（整块不显示）。
+  final int? sortValue;
+
+  final List<(int, String)> sortOptions;
+  final ValueChanged<int> onSortChanged;
+
+  /// 一行放得下动作、回复框、分段排序的最小宽度。
+  static const double _singleRowMinWidth = 520;
+
+  /// 宽屏时排序控件的宽度。
+  static const double _sortWidthWide = 176;
+
+  /// 回复框最长拉到这么宽，再宽就在两侧留白、居中显示。
+  static const double _replyBoxMaxWidth = 460;
 
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
     final bottom = MediaQuery.paddingOf(context).bottom;
-    return FrostedBlurBar(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(14, 8, 14, bottom + 8),
-        child: Row(
-          children: [
-            if (replyEnabled) ...[
-              Expanded(
-                child: FrostedTapSurface(
-                  onPressed: onReplyTap,
-                  pill: true,
-                  fill: SurfaceLevel.card.colorOf(scheme),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    child: Text(
-                      '说点什么...',
-                      style: AppTextStyle.subheadline
-                          .of(context)
-                          .copyWith(color: scheme.onSurfaceVariant),
-                    ),
+    final sortValue = this.sortValue;
+
+    final replyBox = replyEnabled
+        ? ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: _replyBoxMaxWidth),
+            child: SizedBox(
+              width: double.infinity,
+              child: FrostedTapSurface(
+                onPressed: onReplyTap,
+                pill: true,
+                fill: SurfaceLevel.card.colorOf(scheme),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  child: Text(
+                    '说点什么...',
+                    textAlign: TextAlign.center,
+                    style: AppTextStyle.subheadline
+                        .of(context)
+                        .copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-            ] else
-              const Spacer(),
-            FrostedTapSurface(
-              onPressed: onPageTap,
-              pill: true,
-              fill: SurfaceLevel.card.colorOf(scheme),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                child: Text(
-                  '$currentPage / ${totalPage > 0 ? totalPage : 1}',
-                  style: AppTextStyle.footnote
-                      .of(context)
-                      .copyWith(
-                        color: scheme.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-              ),
             ),
-          ],
+          )
+        : null;
+
+    return FrostedBlurBar(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(10, 8, 10, bottom + 8),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= _singleRowMinWidth;
+            if (wide) {
+              // 宽屏：动作在左、回复框居中、排序在右。
+              //
+              // 居中用 `heightFactor: 1`：底栏拿到的是松约束（最大高度是整个
+              // 页面），不钉住高度的话 [Center] 会撑满整页，底栏变成一堵满屏
+              // 的毛玻璃把正文全挡住、也不贴底。
+              return Row(
+                children: [
+                  ...actions,
+                  Expanded(
+                    child: replyBox == null
+                        ? const SizedBox.shrink()
+                        : Center(heightFactor: 1, child: replyBox),
+                  ),
+                  if (sortValue != null)
+                    SizedBox(
+                      width: _sortWidthWide,
+                      child: FrostedSegmentedControl<int>(
+                        value: sortValue,
+                        onChanged: onSortChanged,
+                        segments: sortOptions,
+                      ),
+                    ),
+                ],
+              );
+            }
+            // 窄屏：仍然一行。排序收成弹出式按钮，回复框收成「发言」。
+            return Row(
+              children: [
+                ...actions,
+                const Spacer(),
+                if (sortValue != null)
+                  _SortMenuButton(
+                    value: sortValue,
+                    options: sortOptions,
+                    onChanged: onSortChanged,
+                  ),
+                if (replyBox != null) ...[
+                  const SizedBox(width: 8),
+                  _SpeakButton(onPressed: onReplyTap),
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// 窄屏底栏上的排序入口：显示当前排序，点开在它上方弹出菜单。
+class _SortMenuButton extends StatelessWidget {
+  const _SortMenuButton({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final int value;
+  final List<(int, String)> options;
+  final ValueChanged<int> onChanged;
+
+  String get _label {
+    for (final (v, label) in options) {
+      if (v == value) return label;
+    }
+    return options.isEmpty ? '' : options.first.$2;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return PopupAnchor(
+      // 底栏贴着屏幕底边，菜单往上弹才不会被裁掉（默认就是 overAnchorEnd）。
+      targetBuilder: (open) => FrostedTapSurface(
+        onPressed: open,
+        pill: true,
+        fill: SurfaceLevel.card.colorOf(scheme),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _label,
+                style: AppTextStyle.footnote
+                    .of(context)
+                    .copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const SizedBox(width: 2),
+              GlyphIcon(
+                Glyphs.chevronDown,
+                size: 14,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+      popupBuilder: (_) => PopupMenu(
+        items: [
+          for (final (v, label) in options)
+            PopupMenuItem(
+              label: label,
+              checked: v == value,
+              onPressed: () {
+                if (v != value) onChanged(v);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 窄屏底栏上的「发言」按钮，代替占一整行的回复框。
+class _SpeakButton extends StatelessWidget {
+  const _SpeakButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    return FrostedTapSurface(
+      onPressed: onPressed,
+      pill: true,
+      fill: scheme.primary.withValues(alpha: 0.14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Text(
+          '发言',
+          style: AppTextStyle.subheadline
+              .of(context)
+              .copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
         ),
       ),
     );
@@ -1350,7 +1600,9 @@ class _PollCardState extends State<_PollCard> {
             Builder(
               builder: (innerContext) {
                 final chosen = _selected.contains(opt.id);
-                final ratio = total > 0 ? (opt.num / total).clamp(0.0, 1.0) : 0.0;
+                final ratio = total > 0
+                    ? (opt.num / total).clamp(0.0, 1.0)
+                    : 0.0;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: FrostedTapSurface(

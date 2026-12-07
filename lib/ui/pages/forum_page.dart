@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../../data/models.dart';
 import '../../data/repo.dart';
 import '../../data/settings.dart';
+import '../../data/store.dart';
 import '../chrome.dart';
 import '../routes.dart';
 import '../theme.dart';
@@ -114,13 +115,28 @@ class _ForumPageState extends State<ForumPage> {
     return menu.isEmpty ? -1 : menu.first.sortType;
   }
 
+  bool _loadMoreQueued = false;
+
   void _onScroll() {
-    if (!_scroll.hasClients) return;
-    final state = _sections[_section];
+    if (!_scroll.hasClients || _loadMoreQueued) return;
+    final sectionKey = _section;
+    final state = _sections[sectionKey];
     if (state == null) return;
     if (!state.hasMore || state.loading || state.loadingMore) return;
     if (_scroll.offset >= _scroll.position.maxScrollExtent - 360) {
-      unawaited(_load(key: _section, refresh: false));
+      _loadMoreQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadMoreQueued = false;
+        if (!mounted || _section != sectionKey) return;
+        final current = _sections[sectionKey];
+        if (current == null ||
+            !current.hasMore ||
+            current.loading ||
+            current.loadingMore) {
+          return;
+        }
+        unawaited(_load(key: sectionKey, refresh: false));
+      });
     }
   }
 
@@ -293,7 +309,7 @@ class _ForumPageState extends State<ForumPage> {
     final index = tabs.indexWhere((tab) => tab.value == _section);
     final next = (index < 0 ? 0 : index) + step;
     if (next < 0 || next >= tabs.length) return;
-    HapticFeedback.selectionClick();
+    Haptics.selectionClick();
     _switchSection(tabs[next].value);
   }
 
@@ -360,7 +376,7 @@ class _ForumPageState extends State<ForumPage> {
         tbsOverride: _tbs,
       );
       if (!mounted) return;
-      HapticFeedback.lightImpact();
+      Haptics.lightImpact();
       setState(() {
         _forum = _forum.copyWith(
           isSign: true,
@@ -390,7 +406,7 @@ class _ForumPageState extends State<ForumPage> {
     if (!mounted || _forum.id <= 0) return;
     final nextLike = !_forum.isLike;
     final prev = _forum;
-    HapticFeedback.selectionClick();
+    Haptics.selectionClick();
     setState(() {
       _forum = _forum.copyWith(
         isLike: nextLike,
@@ -415,19 +431,36 @@ class _ForumPageState extends State<ForumPage> {
   }
 
   Future<void> _showMoreMenu() async {
+    final store = context.read<FrostedStore>();
+    final forumName = _forum.name.isNotEmpty ? _forum.name : _forumName;
+    final pinned = store.isTopForum(forumName);
     final picked = await showFrostedChoices<String>(
       context,
-      title: '${_forum.name}吧',
-      choices: const [
-        FrostedChoice(value: 'detail', label: '吧资料'),
-        FrostedChoice(value: 'rule', label: '吧规'),
-        FrostedChoice(value: 'bawu', label: '吧务管理'),
-        FrostedChoice(value: 'search', label: '吧内搜索'),
-        FrostedChoice(value: 'compose', label: '发新帖'),
+      title: '$forumName吧',
+      choices: [
+        if (store.isLoggedIn)
+          FrostedChoice(
+            value: 'pin',
+            label: pinned ? '取消首页置顶' : '置顶到首页',
+            subtitle: pinned ? '从首页置顶贴吧移回关注列表' : '固定在首页最上方，随时直达',
+          ),
+        const FrostedChoice(value: 'detail', label: '吧资料'),
+        const FrostedChoice(value: 'rule', label: '吧规'),
+        const FrostedChoice(value: 'bawu', label: '吧务管理'),
+        const FrostedChoice(value: 'search', label: '吧内搜索'),
+        const FrostedChoice(value: 'compose', label: '发新帖'),
       ],
     );
     if (picked == null || !mounted) return;
     switch (picked) {
+      case 'pin':
+        await store.toggleTopForum(forumName);
+        if (mounted) {
+          showFrostedToast(
+            context,
+            pinned ? '已取消首页置顶 $forumName吧' : '已置顶 $forumName吧 到首页',
+          );
+        }
       case 'detail':
         if (_forum.id > 0) {
           await openForumDetail(
@@ -538,6 +571,7 @@ class _ForumPageState extends State<ForumPage> {
         },
         child: CustomScrollView(
           controller: _scroll,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(600),
           slivers: [
             SliverPersistentHeader(
               pinned: true,
@@ -722,7 +756,7 @@ class _ForumPageState extends State<ForumPage> {
                     onPressed: () {
                       final good = _stateOf(_goodKey);
                       if ((good.classifyId ?? 0) == classify.id) return;
-                      HapticFeedback.selectionClick();
+                      Haptics.selectionClick();
                       setState(() {
                         good.classifyId = classify.id;
                         good.reset();
@@ -892,7 +926,7 @@ class _ForumRefreshButton extends StatelessWidget {
           onTap: refreshing
               ? null
               : () {
-                  HapticFeedback.lightImpact();
+                  Haptics.lightImpact();
                   onPressed();
                 },
           child: Container(

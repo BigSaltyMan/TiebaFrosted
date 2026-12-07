@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/platform.dart';
 import '../../data/settings.dart';
 import '../widgets/common.dart';
 import '../widgets/segmented_capsule.dart';
@@ -31,11 +33,7 @@ class SettingsHabitPage extends StatelessWidget {
                 child: FrostedSegmentedControl<int>(
                   value: settings.defaultFeedTab,
                   onChanged: settings.setDefaultFeedTab,
-                  segments: const [
-                    (0, '推荐'),
-                    (1, '关注'),
-                    (2, '热榜'),
-                  ],
+                  segments: const [(0, '推荐'), (1, '关注'), (2, '热榜')],
                 ),
               ),
             ),
@@ -47,10 +45,27 @@ class SettingsHabitPage extends StatelessWidget {
               child: FrostedSegmentedControl<int>(
                 value: settings.defaultSortType,
                 onChanged: settings.setDefaultSortType,
-                segments: const [
-                  (0, '最新回复'),
-                  (1, '最新发布'),
-                ],
+                segments: const [(0, '最新回复'), (1, '最新发布')],
+              ),
+            ),
+          ),
+          const FrostedSectionTitle('评论区默认排序'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: FrostedCard(
+              child: FrostedSegmentedControl<int>(
+                value: settings.commentDefaultSort,
+                onChanged: settings.setCommentDefaultSort,
+                segments: _commentSortSegments,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+            child: Text(
+              '进入帖子时楼层按这个顺序排列，帖子内底栏仍可随时临时切换。',
+              style: AppTextStyle.caption1.of(context).copyWith(
+                color: context.colorScheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -110,6 +125,19 @@ class SettingsHabitPage extends StatelessWidget {
               ),
               if (settings.hasFeedEntry)
                 FrostedListRow(
+                  title: const Text('推荐页自动刷新'),
+                  subtitle: Text(
+                    settings.feedAutoRefresh == FeedAutoRefresh.off
+                        ? '关闭（沿用本地快照，仅手动刷新）'
+                        : settings.feedAutoRefresh == FeedAutoRefresh.always
+                        ? '每次打开或切回前台时自动刷新'
+                        : '${settings.feedAutoRefresh.label}后重新打开时自动刷新',
+                  ),
+                  trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),
+                  onPressed: () => _pickFeedAutoRefresh(context, settings),
+                ),
+              if (settings.hasFeedEntry)
+                FrostedListRow(
                   title: const Text('左右滑动切换动态页'),
                   subtitle: const Text('在推荐、关注、热榜之间横滑切换'),
                   trailing: Switch(
@@ -141,8 +169,19 @@ class SettingsHabitPage extends StatelessWidget {
                 ),
               ),
               FrostedListRow(
-                title: const Text('滚动时自动隐藏顶栏与底栏'),
-                subtitle: const Text('向下浏览时收起两只栏，回滑或到顶时重新出现'),
+                title: const Text('发私信风险提示'),
+                subtitle: const Text('发送前提示第三方客户端的风险，可一键改用官方客户端'),
+                trailing: Switch(
+                  value: settings.privateMessageWarning,
+                  onChanged: settings.setPrivateMessageWarning,
+                ),
+                onPressed: () => settings.setPrivateMessageWarning(
+                  !settings.privateMessageWarning,
+                ),
+              ),
+              FrostedListRow(
+                title: const Text('滚动时自动隐藏顶栏'),
+                subtitle: const Text('向下浏览时收起顶栏，回滑或到顶时重新出现'),
                 trailing: Switch(
                   value: settings.autoHideBars,
                   onChanged: settings.setAutoHideBars,
@@ -151,15 +190,27 @@ class SettingsHabitPage extends StatelessWidget {
                     settings.setAutoHideBars(!settings.autoHideBars),
               ),
               FrostedListRow(
-                title: const Text('预测性返回手势'),
-                subtitle: const Text('从左边缘滑动时先预览上一页，松手才返回（Android 13+）'),
+                title: const Text('顶栏不隐藏'),
+                subtitle: const Text('开启后无论怎么滚动，顶栏都常驻（优先于上一项）'),
                 trailing: Switch(
-                  value: settings.predictiveBack,
-                  onChanged: settings.setPredictiveBack,
+                  value: settings.keepTopBar,
+                  onChanged: settings.setKeepTopBar,
                 ),
-                onPressed: () =>
-                    settings.setPredictiveBack(!settings.predictiveBack),
+                onPressed: () => settings.setKeepTopBar(!settings.keepTopBar),
               ),
+              // 预测性返回是 Android 13+ 的系统能力，桌面没有系统返回键也没有
+              // 边缘手势，这一项留着只会误导。
+              if (frostedIsAndroid)
+                FrostedListRow(
+                  title: const Text('预测性返回手势'),
+                  subtitle: const Text('从左边缘滑动时先预览上一页，松手才返回（Android 13+）'),
+                  trailing: Switch(
+                    value: settings.predictiveBack,
+                    onChanged: settings.setPredictiveBack,
+                  ),
+                  onPressed: () =>
+                      settings.setPredictiveBack(!settings.predictiveBack),
+                ),
               FrostedListRow(
                 title: const Text('底栏「我的」显示头像'),
                 trailing: Switch(
@@ -175,4 +226,32 @@ class SettingsHabitPage extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 评论区排序选项：与帖子页底栏的 `_sortOptions` 保持一致
+/// （0=正序 / 1=倒序 / 2=最热），两处文案必须一样，否则用户会以为是两套东西。
+const List<(int, String)> _commentSortSegments = [
+  (0, '正序'),
+  (1, '倒序'),
+  (2, '最热'),
+];
+
+Future<void> _pickFeedAutoRefresh(
+  BuildContext context,
+  FrostedSettings settings,
+) async {
+  final picked = await showFrostedChoices<FeedAutoRefresh>(
+    context,
+    title: '推荐页自动刷新',
+    choices: [
+      for (final option in FeedAutoRefresh.values)
+        FrostedChoice(
+          value: option,
+          label: option.label,
+          selected: option == settings.feedAutoRefresh,
+        ),
+    ],
+  );
+  if (picked == null) return;
+  await settings.setFeedAutoRefresh(picked);
 }

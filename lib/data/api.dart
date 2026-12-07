@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -33,6 +34,7 @@ class TiebaApi {
   static const _boundary = '--------7da3d81520810*';
   static const _pbHost = 'https://tiebac.baidu.com';
   static const _officialHost = 'https://c.tieba.baidu.com';
+  static const _isolateDecodeThreshold = 32 * 1024;
   static const _hybridHost = 'https://tieba.baidu.com';
 
   final TiebaDevice device;
@@ -63,13 +65,17 @@ class TiebaApi {
     Map<String, String> extraHeaders = const {},
   }) async {
     final cred = credentialProvider();
+    final isLegacyProto =
+        clientVersion == TiebaClientVersion.v11 ||
+        clientVersion == TiebaClientVersion.mini ||
+        clientVersion == TiebaClientVersion.legacyNew;
     final headers = <String, String>{
       'Charset': 'UTF-8',
       if (!isPost) 'client_type': '2',
       if (clientVersion == TiebaClientVersion.v12 && !isPost)
         'client_logid': '${device.initTimeMs}',
       if (cred.uid.isNotEmpty) 'client_user_token': cred.uid,
-      'cookie': clientVersion == TiebaClientVersion.v11
+      'cookie': isLegacyProto
           ? 'CUID=${device.newCuid};ka=open;TBBRAND=${device.model};'
           : _colonCookie({
               if (isPost && cred.zid.isNotEmpty) 'BAIDUZID': cred.zid,
@@ -81,7 +87,7 @@ class TiebaApi {
       'cuid_galaxy2': device.newCuid,
       'cuid_gid': '',
       'c3_aid': device.aid,
-      'User-Agent': clientVersion == TiebaClientVersion.v11
+      'User-Agent': isLegacyProto
           ? 'bdtb for Android $clientVersion'
           : device.userAgent('tieba/$clientVersion'),
       'x_bd_data_type': 'protobuf',
@@ -412,7 +418,7 @@ class TiebaApi {
       protoBytes: reqBytes,
       clientVersion: TiebaClientVersion.v12,
     );
-    return TiebaProtoCodec.decodePbPageResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodePbPageResponse);
   }
 
   /// 楼中楼详情（Protobuf V22 `pb/floor?cmd=302002&format=protobuf`）。
@@ -441,7 +447,7 @@ class TiebaApi {
       clientVersion: TiebaClientVersion.v22,
       needStokenPart: false,
     );
-    return TiebaProtoCodec.decodePbFloorResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodePbFloorResponse);
   }
 
   /// 吧主页（Protobuf V12 `frs/page?cmd=301001`）。
@@ -471,7 +477,7 @@ class TiebaApi {
       clientVersion: TiebaClientVersion.v12,
       extraHeaders: {'forum_name': Uri.encodeComponent(forumName)},
     );
-    return TiebaProtoCodec.decodeFrsPageResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeFrsPageResponse);
   }
 
   /// 吧内按 thread_id 批次加载更多（Protobuf V12 `frs/threadlist?cmd=301002`）。
@@ -500,7 +506,7 @@ class TiebaApi {
       protoBytes: reqBytes,
       clientVersion: TiebaClientVersion.v12,
     );
-    return TiebaProtoCodec.decodeThreadListResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeThreadListResponse);
   }
 
   /// 吧内分区列表（Protobuf V12 `frs/generalTabList?cmd=309622`）。
@@ -529,7 +535,10 @@ class TiebaApi {
       protoBytes: reqBytes,
       clientVersion: TiebaClientVersion.v12,
     );
-    return TiebaProtoCodec.decodeGeneralTabListResponse(respBytes);
+    return _decodeProto(
+      respBytes,
+      TiebaProtoCodec.decodeGeneralTabListResponse,
+    );
   }
 
   /// 个性化推荐流（Protobuf V12 `excellent/personalized?cmd=309264`）。
@@ -552,7 +561,7 @@ class TiebaApi {
       protoBytes: reqBytes,
       clientVersion: TiebaClientVersion.v12,
     );
-    return TiebaProtoCodec.decodePersonalizedResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodePersonalizedResponse);
   }
 
   /// 关注流（Protobuf V11 `concern/userlike?cmd=309474`）。
@@ -576,7 +585,7 @@ class TiebaApi {
       clientVersion: TiebaClientVersion.v11,
       signed: true,
     );
-    return TiebaProtoCodec.decodeUserLikeResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeUserLikeResponse);
   }
 
   /// 发现-热议榜（Protobuf V11 `forum/hotThreadList?cmd=309661`）。
@@ -598,7 +607,7 @@ class TiebaApi {
       clientVersion: TiebaClientVersion.v11,
       signed: true,
     );
-    return TiebaProtoCodec.decodeHotThreadListResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeHotThreadListResponse);
   }
 
   /// 热门话题榜（Protobuf V11 `recommend/topicList?cmd=309289`）。
@@ -615,7 +624,7 @@ class TiebaApi {
       clientVersion: TiebaClientVersion.v11,
       signed: true,
     );
-    return TiebaProtoCodec.decodeTopicListResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeTopicListResponse);
   }
 
   /// 话题详情（Hybrid JSON `/mo/q/newtopic/topicDetail`）。
@@ -667,56 +676,151 @@ class TiebaApi {
       protoBytes: reqBytes,
       clientVersion: TiebaClientVersion.v12,
     );
-    return TiebaProtoCodec.decodeProfileResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeProfileResponse);
   }
 
-  /// 用户帖子/回复列表（Protobuf V12 `feed/userpost?cmd=303002&format=protobuf`）。
+  /// 用户帖子/回复列表（含 `hide_post` 隐私状态）。
   ///
-  /// 「回复」列表的请求形状在不同账号上判定不一致：带 `stoken` 有时会被当成
-  /// 「视频」页签回空壳，不带又可能被当成访客不给数据（他人回复尤其明显）。
-  /// 所以首屏挨个形状试一次，哪次有数据就记住哪种——翻页沿用，空页不再试。
-  Future<List<UserPostItem>> userPosts({
+  /// 百度服务端对 `/c/u/feed/userpost` 的「回复」列表按 `_client_version` 做了
+  /// 拦截：`>= 9.0.0.0` 查询他人回复时会强制返回 `hide_post=1` 与空列表，而旧版
+  /// 客户端版本（`7.2.0.0`，与 TiebaLite 旧版一致）会按对方真实隐私设置返回。
+  /// 因此他人回复优先走旧版 `7.2.0.0` Protobuf，空结果时回退 Mini JSON；本人回复
+  /// 额外保留 V12 形态兜底，并与他人回复分开锁定命中形态，互不串扰。
+  Future<UserPostPageResult> userPostsPage({
     required int uid,
     int page = 1,
     bool isThread = true,
   }) async {
     if (isThread) {
-      return _userPostsOnce(uid: uid, page: page, isThread: true, shape: 0);
-    }
-    final tried = <int>{};
-    final probe = <String>[];
-    for (final shape in <int>[_replyShape, 0, 1, 2]) {
-      if (!tried.add(shape)) continue;
-      final list = await _userPostsOnce(
+      return _userPostsProto(
         uid: uid,
         page: page,
-        isThread: false,
-        shape: shape,
+        isThread: true,
+        shape: 0,
+        clientVersion: TiebaClientVersion.v12,
+        needStokenPart: true,
       );
-      if (page == 1) probe.add('shape$shape=${list.length}');
-      if (list.isNotEmpty) {
-        _replyShape = shape;
-        if (page == 1) replyProbe = probe.join(' ');
-        return list;
-      }
-      // 翻页拿到空页就是到底了，不必再换形状重试。
-      if (page > 1) break;
     }
-    if (page == 1) replyProbe = probe.join(' ');
-    return const [];
+    final cred = credentialProvider();
+    final isSelf = cred.uid.isNotEmpty && cred.uid == '$uid';
+    final locked = isSelf ? _selfReplyMode : _otherReplyMode;
+    if (page > 1) {
+      return _userPostsWithMode(locked, uid: uid, page: page);
+    }
+
+    final candidates = isSelf
+        ? <_ReplyFetchMode>[
+            _selfReplyMode,
+            _ReplyFetchMode.protoLegacy,
+            _ReplyFetchMode.protoV12Stoken,
+            _ReplyFetchMode.miniJson,
+            _ReplyFetchMode.protoV12Minimal,
+          ]
+        : <_ReplyFetchMode>[
+            _otherReplyMode,
+            _ReplyFetchMode.protoLegacy,
+            _ReplyFetchMode.miniJson,
+          ];
+    final tried = <_ReplyFetchMode>{};
+    final probe = <String>[];
+    UserPostPageResult? lastValid;
+    var anyHidePost = false;
+    Object? firstError;
+    StackTrace? firstStack;
+
+    for (final mode in candidates) {
+      if (!tried.add(mode)) continue;
+      try {
+        final res = await _userPostsWithMode(mode, uid: uid, page: page);
+        probe.add(
+          '${mode.tag}=${res.items.length}${res.hidePost ? '(hide)' : ''}',
+        );
+        if (res.items.isNotEmpty) {
+          if (isSelf) {
+            _selfReplyMode = mode;
+          } else {
+            _otherReplyMode = mode;
+          }
+          replyProbe = probe.join(' ');
+          return res;
+        }
+        lastValid = res;
+        anyHidePost = anyHidePost || res.hidePost;
+      } on Object catch (e, st) {
+        probe.add('${mode.tag}=err');
+        if (firstError == null) {
+          firstError = e;
+          firstStack = st;
+        }
+      }
+    }
+    replyProbe = probe.join(' ');
+    if (lastValid != null) {
+      return UserPostPageResult(items: const [], hidePost: anyHidePost);
+    }
+    if (firstError != null && firstStack != null) {
+      Error.throwWithStackTrace(firstError, firstStack);
+    }
+    return const UserPostPageResult();
   }
 
-  /// 命中过的「回复」请求形状，首屏探测后固定下来。
-  int _replyShape = 0;
+  /// 用户帖子/回复列表（仅返回条目列表的便捷封装）。
+  Future<List<UserPostItem>> userPosts({
+    required int uid,
+    int page = 1,
+    bool isThread = true,
+  }) async => (await userPostsPage(
+    uid: uid,
+    page: page,
+    isThread: isThread,
+  )).items;
 
-  /// 最近一次「回复」列表形状探测的结果（各种形状各返回几条），便于用户反馈。
+  /// 本人与他人的「回复」列表分别记住命中的请求形态，避免查自己锁定 V12 后影响看他人。
+  _ReplyFetchMode _selfReplyMode = _ReplyFetchMode.protoLegacy;
+  _ReplyFetchMode _otherReplyMode = _ReplyFetchMode.protoLegacy;
+
+  /// 最近一次「回复」列表形态探测的结果，便于用户反馈与排查。
   String replyProbe = '';
 
-  Future<List<UserPostItem>> _userPostsOnce({
+  Future<UserPostPageResult> _userPostsWithMode(
+    _ReplyFetchMode mode, {
+    required int uid,
+    required int page,
+  }) => switch (mode) {
+    _ReplyFetchMode.protoLegacy => _userPostsProto(
+      uid: uid,
+      page: page,
+      isThread: false,
+      shape: 0,
+      clientVersion: TiebaClientVersion.mini,
+      needStokenPart: false,
+    ),
+    _ReplyFetchMode.miniJson => _userPostsMiniJson(uid: uid, page: page),
+    _ReplyFetchMode.protoV12Stoken => _userPostsProto(
+      uid: uid,
+      page: page,
+      isThread: false,
+      shape: 1,
+      clientVersion: TiebaClientVersion.v12,
+      needStokenPart: true,
+    ),
+    _ReplyFetchMode.protoV12Minimal => _userPostsProto(
+      uid: uid,
+      page: page,
+      isThread: false,
+      shape: 2,
+      clientVersion: TiebaClientVersion.v12,
+      needStokenPart: false,
+    ),
+  };
+
+  Future<UserPostPageResult> _userPostsProto({
     required int uid,
     required int page,
     required bool isThread,
     required int shape,
+    required String clientVersion,
+    required bool needStokenPart,
   }) async {
     final cred = credentialProvider();
     final reqBytes = TiebaProtoCodec.encodeUserPostRequest(
@@ -733,10 +837,147 @@ class TiebaApi {
     final respBytes = await _postProto(
       path: '/c/u/feed/userpost?cmd=303002&format=protobuf',
       protoBytes: reqBytes,
-      clientVersion: TiebaClientVersion.v12,
-      needStokenPart: isThread || shape == 1,
+      clientVersion: clientVersion,
+      needStokenPart: needStokenPart,
     );
-    return TiebaProtoCodec.decodeUserPostResponse(respBytes);
+    return _decodeProto(respBytes, TiebaProtoCodec.decodeUserPostPageResponse);
+  }
+
+  /// TiebaLite 旧版 `MINI_TIEBA_API.userPost` 对应的表单 JSON 兜底接口。
+  Future<UserPostPageResult> _userPostsMiniJson({
+    required int uid,
+    required int page,
+  }) async {
+    final raw = await _postMiniJson('/c/u/feed/userpost', {
+      'uid': '$uid',
+      'pn': '$page',
+      'is_thread': '0',
+      'rn': '20',
+      'need_content': '1',
+    });
+    return decodeMiniUserPostJson(raw);
+  }
+
+  /// 解析旧版 `/c/u/feed/userpost` 表单 JSON 响应。
+  static UserPostPageResult decodeMiniUserPostJson(Map<String, dynamic> raw) {
+    final hidePost = raw.intOf('hide_post') != 0;
+    final items = <UserPostItem>[];
+    for (final m in raw.objList('post_list')) {
+      final forumId = m.intOf('forum_id');
+      final threadId = m.intOf('thread_id');
+      var postId = m.intOf('post_id');
+      final isThread = m.intOf('is_thread') != 0;
+      final createTime = m.intOf('create_time');
+      final forumName = m.str('forum_name');
+      final title = m.str('title');
+      final userName = m.str('user_name');
+      final nameShow = m.str('name_show');
+      final userId = m.intOf('user_id');
+      final userPortrait = m.str('user_portrait');
+      final replyNum = m.intOf('reply_num');
+      final agreeObj = m.obj('agree');
+      final agreeNum = agreeObj != null
+          ? (agreeObj.intOrNull('diff_agree_num') ??
+                agreeObj.intOf('agree_num'))
+          : m.intOf('agree_num');
+
+      final images = <RichImageNode>[];
+      final seenUrls = <String>{};
+      for (final mm in m.objList('media')) {
+        final origin = mm.str('origin_pic').isNotEmpty
+            ? mm.str('origin_pic')
+            : mm.str('big_pic');
+        final thumb = mm.str('big_pic').isNotEmpty
+            ? mm.str('big_pic')
+            : (mm.str('src_pic').isNotEmpty ? mm.str('src_pic') : origin);
+        if (thumb.startsWith('http') && seenUrls.add(thumb)) {
+          images.add(
+            RichImageNode(
+              url: thumb,
+              originUrl: origin.startsWith('http') ? origin : thumb,
+              width: mm.intOf('width'),
+              height: mm.intOf('height'),
+            ),
+          );
+        }
+      }
+
+      final replies = <UserPostReply>[];
+      final replyImages = <RichImageNode>[];
+      final seenReplyUrls = <String>{};
+      for (final cm in m.objList('content')) {
+        final entryPostId = cm.intOf('post_id');
+        if (postId == 0 && entryPostId > 0) postId = entryPostId;
+        final entryTime = cm.intOf('create_time');
+        final entryIsSubPost = cm.intOf('post_type') == 1;
+        final buf = StringBuffer();
+        for (final pm in cm.objList('post_content')) {
+          final text = pm.str('text');
+          final src = pm.str('src');
+          if (text.isNotEmpty) {
+            buf.write(text);
+          } else if (src.isNotEmpty) {
+            buf.write('[图片]');
+          }
+          if (src.startsWith('http') &&
+              replyImages.length < 3 &&
+              seenReplyUrls.add(src)) {
+            replyImages.add(RichImageNode(url: src, originUrl: src));
+          }
+        }
+        final entryText = buf.toString().trim();
+        if (entryText.isNotEmpty || entryPostId > 0) {
+          replies.add(
+            UserPostReply(
+              postId: entryPostId,
+              text: entryText,
+              createTime: entryTime > 0 ? entryTime : createTime,
+              isSubPost: entryIsSubPost,
+            ),
+          );
+        }
+      }
+
+      final replyTexts = [
+        for (final r in replies)
+          if (r.text.isNotEmpty) r.text,
+      ];
+      String summary;
+      if (replyTexts.isNotEmpty) {
+        summary = replyTexts.join('\n');
+      } else {
+        final absBuf = StringBuffer();
+        for (final am in m.objList('abstract')) {
+          absBuf.write(am.str('text'));
+        }
+        summary = absBuf.toString().trim();
+        if (summary.isEmpty && m['abstract'] is String) {
+          summary = (m['abstract'] as String).trim();
+        }
+      }
+
+      items.add(
+        UserPostItem(
+          forumId: forumId,
+          threadId: threadId,
+          postId: postId,
+          isThread: isThread,
+          createTime: createTime,
+          forumName: forumName,
+          title: title,
+          abstractText: summary,
+          userName: userName,
+          nameShow: nameShow,
+          userId: userId,
+          userPortrait: userPortrait,
+          replyNum: replyNum,
+          agreeNum: agreeNum,
+          images: images.isNotEmpty ? images : replyImages,
+          replies: replies,
+        ),
+      );
+    }
+    return UserPostPageResult(items: items, hidePost: hidePost);
   }
 
   /// 吧资料（Protobuf V12 `forum/getforumdetail?cmd=303021&format=protobuf`）。
@@ -955,6 +1196,7 @@ class TiebaApi {
     final cred = credentialProvider();
     if (cred.bduss.isEmpty) return const [];
     final all = <FollowedForum>[];
+    final seenIds = <int>{};
     var pageNo = 1;
     while (pageNo <= 20) {
       final j = await _postOfficialJson(
@@ -970,11 +1212,15 @@ class TiebaApi {
         },
       );
       final list = j.objList('like_forum');
+      var added = 0;
       for (final item in list) {
-        all.add(FollowedForum.fromJson(item));
+        final f = FollowedForum.fromJson(item);
+        if (f.forumId > 0 && !seenIds.add(f.forumId)) continue;
+        all.add(f);
+        added++;
       }
       final hasMore = j.intOf('like_forum_has_more') != 0;
-      if (!hasMore || list.isEmpty) break;
+      if (!hasMore || list.isEmpty || added == 0) break;
       pageNo++;
     }
     return all;
@@ -1260,6 +1506,32 @@ class TiebaApi {
     );
   }
 
+  /// 设置用户黑名单权限（cmd=309697，支持单独禁止/允许对方私信）。
+  Future<void> setUserBlack({
+    required int targetUid,
+    bool blockFollow = false,
+    bool blockInteract = false,
+    bool blockChat = true,
+  }) async {
+    final cred = credentialProvider();
+    final req = TiebaProtoCodec.encodeSetUserBlackRequest(
+      device: device,
+      bduss: cred.bduss,
+      stoken: cred.stoken,
+      zid: cred.zid,
+      targetUid: targetUid,
+      blockFollow: blockFollow,
+      blockInteract: blockInteract,
+      blockChat: blockChat,
+    );
+    final raw = await _postProto(
+      path: '/c/c/user/setUserBlack?cmd=309697',
+      protoBytes: req,
+      clientVersion: TiebaClientVersion.v22,
+    );
+    TiebaProtoCodec.unwrapResponse(raw);
+  }
+
   /// 修改个人资料。
   Future<void> modifyProfile({
     required String nickName,
@@ -1289,22 +1561,91 @@ class TiebaApi {
   /// 通知中心（回复我的 / @我的）。
   Future<({List<NotificationItem> items, bool hasMore})> replyMe({
     int page = 1,
-  }) async {
-    final j = await _postNewJson('/c/u/feed/replyme', {'pn': '$page'});
-    final list = j.objList('reply_list');
-    final pageObj = j.obj('page');
-    return (
-      items: [for (final item in list) NotificationItem.fromJson(item)],
-      hasMore: pageObj?.boolean('has_more') ?? false,
-    );
-  }
+  }) => _feedNotice('/c/u/feed/replyme', const [
+    'reply_list',
+    'list',
+  ], page: page);
 
   Future<({List<NotificationItem> items, bool hasMore})> atMe({
     int page = 1,
+  }) => _feedNotice('/c/u/feed/atme', const [
+    'at_list',
+    'list',
+  ], page: page);
+
+  /// 谁赞了我（`/c/u/feed/agreeme`，与 TiebaLite `NewTiebaApi.agreeMe` 同一接口）。
+  ///
+  /// 服务端对三条 `/c/u/feed/*` 消息接口用了同一个外壳，只有列表框名不同：
+  /// `reply_list` / `at_list` / `agree_list`。个别版本会把点赞也塞进
+  /// `reply_list`（老客户端就是按这个分支渲染的），所以这里按
+  /// `agree_list` → `reply_list` → `at_list` → `list` 依次取第一个非空列表，
+  /// 全部为空才算真的没有点赞。
+  Future<({List<NotificationItem> items, bool hasMore})> agreeMe({
+    int page = 1,
+  }) => _feedNotice('/c/u/feed/agreeme', const [
+    'agree_list',
+    'reply_list',
+    'at_list',
+    'list',
+  ], page: page);
+
+  /// `/c/u/feed/*` 三类消息接口的公共取数。
+  Future<({List<NotificationItem> items, bool hasMore})> _feedNotice(
+    String path,
+    List<String> listKeys, {
+    int page = 1,
   }) async {
-    final j = await _postNewJson('/c/u/feed/atme', {'pn': '$page'});
-    final list = j.objList('at_list');
-    final pageObj = j.obj('page');
+    final raw = await _postNewJson(path, {'pn': '$page'});
+    final name = path.split('/').last;
+    // 只在第一页留一份原始响应，反馈字段对不上时能直接看服务端到底给了什么。
+    if (page == 1) _noticeRawSnapshots[name] = raw;
+    return decodeNoticeList(raw, listKeys);
+  }
+
+  /// 最近一次 `/c/u/feed/{replyme|atme|agreeme}` 的原始响应（第一页）。
+  final Map<String, Map<String, dynamic>> _noticeRawSnapshots = {};
+
+  /// 「赞我」原始响应的单行摘要：列出了哪些数组名字、首条有哪些键、解析出来的
+  /// 用户名/头像是什么。账号管理页把它显示出来，方便对照服务端实际字段。
+  String get agreeProbe {
+    final raw = _noticeRawSnapshots['agreeme'];
+    if (raw == null) return '';
+    final lists = <String>[
+      for (final e in raw.entries)
+        if (e.value is List && (e.value as List).isNotEmpty) e.key,
+    ];
+    final firstList = raw.objList('agree_list');
+    final rows = firstList.isNotEmpty
+        ? firstList
+        : (lists.isEmpty ? const <Map<String, dynamic>>[] : raw.objList(lists.first));
+    if (rows.isEmpty) return 'agreeme: 列表为空（${lists.join('/')}）';
+    final row = rows.first;
+    final parsed = NotificationItem.fromJson(row);
+    return [
+      'agreeme: 列表 ${lists.join('/')}，共 ${rows.length} 条',
+      '键: ${row.keys.join(', ')}',
+      '解析 → 用户=${parsed.userName.isEmpty ? "(空)" : parsed.userName}'
+          ' 头像=${parsed.userPortrait.isEmpty ? "(空)" : parsed.userPortrait}'
+          ' 帖子=${parsed.threadId}/${parsed.postId}',
+    ].join('\n');
+  }
+
+  /// 解包 `/c/u/feed/*` 的响应：按 [listKeys] 顺序取第一个非空列表。
+  ///
+  /// 抽成静态方法便于单测直接喂原始 JSON，不必真发请求。
+  static ({List<NotificationItem> items, bool hasMore}) decodeNoticeList(
+    Map<String, dynamic> raw,
+    List<String> listKeys,
+  ) {
+    var list = const <Map<String, dynamic>>[];
+    for (final key in listKeys) {
+      final candidate = raw.objList(key);
+      if (candidate.isNotEmpty) {
+        list = candidate;
+        break;
+      }
+    }
+    final pageObj = raw.obj('page');
     return (
       items: [for (final item in list) NotificationItem.fromJson(item)],
       hasMore: pageObj?.boolean('has_more') ?? false,
@@ -1549,7 +1890,7 @@ class TiebaApi {
           responseType: ResponseType.plain,
         ),
       );
-      lastResp = _decodeJsonChecked(resp.data);
+      lastResp = await _decodeJsonChecked(resp.data);
       onProgress?.call((i + 1) / totalChunks);
     }
 
@@ -1564,15 +1905,42 @@ class TiebaApi {
         info.obj('origin_pic') ??
         picInfo ??
         info;
+    final bigPic =
+        picInfo?.obj('bigPic') ??
+        picInfo?.obj('big_pic') ??
+        info.obj('bigPic') ??
+        info.obj('big_pic') ??
+        originPic;
+    final smallPic =
+        picInfo?.obj('smallPic') ??
+        picInfo?.obj('small_pic') ??
+        info.obj('smallPic') ??
+        info.obj('small_pic') ??
+        bigPic;
     final picId = info.str(
       'picId',
       info.str('pic_id', info.str('pic_id_encode')),
     );
     if (picId.isEmpty) throw const TiebaApiException(-1, '上传图片未返回 picId');
+    String picUrlOf(Map<String, dynamic> m) =>
+        m.str('picUrl', m.str('pic_url', m.str('url')));
+    final originUrl = picUrlOf(originPic);
+    final bigUrl = picUrlOf(bigPic).isNotEmpty ? picUrlOf(bigPic) : originUrl;
+    final smallUrl =
+        picUrlOf(smallPic).isNotEmpty ? picUrlOf(smallPic) : bigUrl;
+    final origW = originPic.intOf('width', width);
+    final origH = originPic.intOf('height', height);
     return UploadPicResult(
       picId: picId,
-      width: originPic.intOf('width', width),
-      height: originPic.intOf('height', height),
+      width: origW,
+      height: origH,
+      smallUrl: smallUrl,
+      smallWidth: smallPic.intOf('width', origW),
+      smallHeight: smallPic.intOf('height', origH),
+      bigUrl: bigUrl,
+      bigWidth: bigPic.intOf('width', origW),
+      bigHeight: bigPic.intOf('height', origH),
+      originUrl: originUrl.isNotEmpty ? originUrl : bigUrl,
     );
   }
 
@@ -1671,11 +2039,25 @@ class TiebaApi {
     }
   }
 
-  Map<String, dynamic> _decodeJsonChecked(String? raw) {
+  /// 超过 [_isolateDecodeThreshold] 的 Protobuf 响应交给后台 Isolate 解析，
+  /// 避免翻页加载大批量帖子/楼层时卡住 120Hz UI 帧。
+  Future<T> _decodeProto<T>(
+    Uint8List bytes,
+    T Function(Uint8List) decoder,
+  ) async {
+    if (bytes.length >= _isolateDecodeThreshold) {
+      return Isolate.run(() => decoder(bytes));
+    }
+    return decoder(bytes);
+  }
+
+  Future<Map<String, dynamic>> _decodeJsonChecked(String? raw) async {
     if (raw == null || raw.trim().isEmpty) {
       throw const TiebaApiException(-1, '服务端返回空响应');
     }
-    final decoded = jsonDecode(raw);
+    final decoded = raw.length >= _isolateDecodeThreshold
+        ? await Isolate.run(() => jsonDecode(raw))
+        : jsonDecode(raw);
     final map = jObj(decoded);
     if (map == null) {
       throw const TiebaApiException(-2, '响应格式异常');
@@ -1835,4 +2217,16 @@ List<TiebaRichNode> _topicRichNodes(Map<String, dynamic> j) {
     if (text.isNotEmpty) nodes.add(RichTextNode(text));
   }
   return nodes;
+}
+
+/// `/c/u/feed/userpost` 回复列表的探测形态。
+enum _ReplyFetchMode {
+  protoLegacy('pb7'),
+  miniJson('mini7'),
+  protoV12Stoken('v12st'),
+  protoV12Minimal('v12min');
+
+  const _ReplyFetchMode(this.tag);
+
+  final String tag;
 }

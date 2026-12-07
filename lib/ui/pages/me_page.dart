@@ -76,31 +76,55 @@ class _MePageState extends State<MePage> {
 
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<FrostedStore>();
+    final (
+      :isLoggedIn,
+      :accUid,
+      :accDisplayName,
+      :accPortrait,
+      :accountsCount,
+    ) = context
+        .select<
+          FrostedStore,
+          ({
+            bool isLoggedIn,
+            String accUid,
+            String accDisplayName,
+            String accPortrait,
+            int accountsCount,
+          })
+        >((s) {
+          final acc = s.currentAccount;
+          return (
+            isLoggedIn: s.isLoggedIn,
+            accUid: acc?.uid ?? '',
+            accDisplayName: acc?.displayName ?? '',
+            accPortrait: acc?.portrait ?? '',
+            accountsCount: s.accounts.length,
+          );
+        });
     final chrome = context.read<ChromeController>();
 
-    if (!store.isLoggedIn) {
+    if (!isLoggedIn) {
       return _GuestMeView(chrome: chrome);
     }
 
-    final acc = store.currentAccount!;
     final user = _profile;
     final displayName = user?.displayName.isNotEmpty == true
         ? user!.displayName
-        : acc.displayName;
+        : accDisplayName;
     final avatar = user?.portrait.isNotEmpty == true
         ? user!.portrait
-        : acc.portrait;
-    final uid = int.tryParse(acc.uid) ?? user?.id ?? 0;
+        : accPortrait;
+    final uid = int.tryParse(accUid) ?? user?.id ?? 0;
     final topInset = MediaQuery.paddingOf(context).top;
-    final dockInset = NavigationDock.insetOf(context);
+    final dockInset = shellBottomInset(context);
 
     return PrismScaffold(
       bar: const ZeroAppBar(),
       body: ChromeScrollListener(
         onHiddenChanged: chrome.setHidden,
         enabled: context.select<FrostedSettings, bool>(
-          (s) => s.autoHideBars,
+          (s) => s.topBarHidesOnScroll,
         ),
         child: FrostedRefresh(
           topInset: topInset + 12,
@@ -241,9 +265,7 @@ class _MePageState extends State<MePage> {
                                   size: 19,
                                 ),
                                 title: const Text('多账号管理'),
-                                subtitle: Text(
-                                  '已保存 ${store.accounts.length} 个账号',
-                                ),
+                                subtitle: Text('已保存 $accountsCount 个账号'),
                                 trailing: const GlyphIcon(
                                   Glyphs.chevronForward,
                                   size: 16,
@@ -507,7 +529,7 @@ class _GuestMeView extends StatelessWidget {
       body: ChromeScrollListener(
         onHiddenChanged: chrome.setHidden,
         enabled: context.select<FrostedSettings, bool>(
-          (s) => s.autoHideBars,
+          (s) => s.topBarHidesOnScroll,
         ),
         child: LayoutBuilder(
           builder: (context, viewport) => SingleChildScrollView(
@@ -518,7 +540,7 @@ class _GuestMeView extends StatelessWidget {
               child: Padding(
                 padding: EdgeInsets.only(
                   top: context.appBarInset + 16,
-                  bottom: NavigationDock.insetOf(context) + 16,
+                  bottom: shellBottomInset(context) + 16,
                 ),
                 child: Center(
                   child: ConstrainedBox(

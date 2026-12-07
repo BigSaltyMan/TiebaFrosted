@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
@@ -58,10 +57,13 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
   final ScrollController _scroll = ScrollController();
   late final CapsuleSpring _left;
   late final CapsuleSpring _width;
+  late final Listenable _pillAnimation;
 
   late List<GlobalKey> _keys = _newKeys(widget.tabs.length);
   List<double> _itemWidths = const [];
   double _viewportWidth = 0;
+  String _lastMeasureSig = '';
+  bool _measureScheduled = false;
 
   /// 第一帧测量后直接落位，之后的目标变化才走弹簧。
   bool _pillPlaced = false;
@@ -85,6 +87,7 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
     super.initState();
     _left = CapsuleSpring(this, 0, rest: 0.05);
     _width = CapsuleSpring(this, 0, rest: 0.05);
+    _pillAnimation = Listenable.merge([_left, _width]);
     _pillIndex = _index;
   }
 
@@ -95,6 +98,7 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
       _keys = _newKeys(widget.tabs.length);
       _itemWidths = const [];
       _pillPlaced = false;
+      _lastMeasureSig = '';
     }
   }
 
@@ -118,11 +122,30 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
     return Rect.fromLTWH(left, 0, _itemWidths[index], 0);
   }
 
-  void _scheduleMeasure() {
+  void _scheduleMeasure(String sig) {
+    if (_pillPlaced && sig == _lastMeasureSig) return;
+    _lastMeasureSig = sig;
+    if (_measureScheduled) return;
+    _measureScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measureScheduled = false;
       if (!mounted) return;
       _measure();
     });
+  }
+
+  String _measureSignature(
+    double viewportWidth,
+    TextStyle baseStyle,
+    TextScaler scaler,
+    int index,
+  ) {
+    final labels = [
+      for (final t in widget.tabs) '${t.label}:${t.onMenuTap != null ? 1 : 0}',
+    ].join('|');
+    return '${viewportWidth.toStringAsFixed(1)}|'
+        '${baseStyle.fontSize}|${scaler.scale(14).toStringAsFixed(2)}|'
+        '$index|$labels';
   }
 
   void _measure() {
@@ -246,7 +269,7 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
     final hovered = _dragPosition.round().clamp(0, count - 1);
     if (hovered != _dragIndex) {
       _dragIndex = hovered;
-      HapticFeedback.selectionClick();
+      Haptics.selectionClick();
     }
   }
 
@@ -256,12 +279,12 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
     if (tab.value == widget.value) {
       final menu = tab.onMenuTap;
       if (menu != null) {
-        HapticFeedback.selectionClick();
+        Haptics.selectionClick();
         menu();
       }
       return;
     }
-    HapticFeedback.selectionClick();
+    Haptics.selectionClick();
     _pillIndex = index;
     _placePillAt(index, animate: true);
     widget.onChanged(tab.value);
@@ -311,12 +334,15 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final baseStyle = AppTextStyle.subheadline.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
     final index = _index;
-    _scheduleMeasure();
 
     Widget strip = LayoutBuilder(
       builder: (context, constraints) {
         _viewportWidth = constraints.maxWidth;
+        _scheduleMeasure(
+          _measureSignature(_viewportWidth, baseStyle, scaler, index),
+        );
         final trackHeight = CapsuleTabStrip.height - CapsuleTabStrip.inset * 2;
         return Container(
           height: CapsuleTabStrip.height,
@@ -334,7 +360,7 @@ class _CapsuleTabStripState<T> extends State<CapsuleTabStrip<T>>
                   ? const NeverScrollableScrollPhysics()
                   : const ClampingScrollPhysics(),
               child: AnimatedBuilder(
-                animation: Listenable.merge([_left, _width]),
+                animation: _pillAnimation,
                 builder: (context, _) {
                   final pillWidth = _width.value;
                   final pillLeft = _left.value;

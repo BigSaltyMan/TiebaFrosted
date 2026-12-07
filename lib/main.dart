@@ -14,6 +14,9 @@ import 'data/settings.dart';
 import 'data/store.dart';
 import 'data/updater.dart';
 
+// 保留后台无头引擎入口，避免 Flutter AOT Release 构建把 vm:entry-point 裁掉。
+export 'background.dart' show frostedBackgroundMain;
+
 class _PrefsDeviceKv implements DeviceKvStore {
   _PrefsDeviceKv(this._prefs);
   final SharedPreferences _prefs;
@@ -32,7 +35,7 @@ class _PrefsDeviceKv implements DeviceKvStore {
       _prefs.setString(key, value);
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   // 适度扩大 Flutter 解码图内存缓存上限，减少多图信息流快速上下滚动时的反复解码。
   PaintingBinding.instance.imageCache
@@ -78,6 +81,7 @@ Future<void> main() async {
       mediaSaver: mediaSaver,
       repo: repo,
       updater: updater,
+      autoConnectIm: true,
     ),
   );
 }

@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../data/native_channels.dart';
 import '../../data/repo.dart';
+import '../webview/frosted_webview.dart';
 import '../widgets/common.dart';
 import '../widgets/segmented_capsule.dart';
 
@@ -32,7 +32,7 @@ class _LoginPageState extends State<LoginPage> {
   static const _sessionUrl = 'https://tieba.baidu.com/index/tbwise/mine';
 
   int _mode = 0; // 0=网页登录, 1=Cookie登录
-  late final WebViewController _web;
+  late final FrostedWebView _web;
   final TextEditingController _cookieInput = TextEditingController();
   bool _verifying = false;
 
@@ -43,28 +43,30 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
-    _web = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onProgress: (p) {
-            if (mounted) setState(() => _progress = p);
-          },
-          onPageFinished: (url) {
-            if (url.contains('tieba.baidu.com/index/tbwise') ||
-                url.contains('tiebac.baidu.com/index/tbwise')) {
-              _tryCaptureFromWebView();
-            }
-          },
-        ),
-      );
+    _web = FrostedWebView.create(
+      callbacks: FrostedWebCallbacks(
+        onProgress: (percent) {
+          if (mounted) setState(() => _progress = percent);
+        },
+        onPageFinished: (url) {
+          final page = Uri.tryParse(url);
+          if (page == null || page.scheme != 'https') return;
+          if ((page.host == 'tieba.baidu.com' ||
+                  page.host == 'tiebac.baidu.com') &&
+              (page.path == '/index/tbwise' ||
+                  page.path.startsWith('/index/tbwise/'))) {
+            unawaited(_tryCaptureFromWebView());
+          }
+        },
+      ),
+    );
     unawaited(_load());
   }
 
   Future<void> _load() async {
     if (widget.fresh) await NativeChannels.clearCookies();
     if (!mounted) return;
-    await _web.loadRequest(Uri.parse(_loginUrl));
+    await _web.load(_loginUrl);
   }
 
   @override
@@ -79,23 +81,26 @@ class _LoginPageState extends State<LoginPage> {
   /// wappass 域名下也有同名的 STOKEN，但那份只对网页有效，拿去回帖 / 收藏会被判
   /// 成未登录。刚跳回贴吧时 STOKEN 往往还没种下来，所以这里重试几次，中途再访问
   /// 一次贴吧首页催一下；实在等不到也照样登录，只是把限制明确告诉用户。
-  Future<void> _tryCaptureFromWebView() async {
+  Future<void> _tryCaptureFromWebView({bool showMissing = false}) async {
     if (_verifying || _capturing) return;
     _capturing = true;
     try {
       var jar = <String, String>{};
       for (var attempt = 0; attempt < 8; attempt++) {
-        jar = await NativeChannels.readTiebaCookies();
+        final candidate = await NativeChannels.readTiebaCookies();
         if (!mounted) return;
-        if ((jar['BDUSS'] ?? '').isEmpty) return;
+        if ((candidate['BDUSS'] ?? '').isNotEmpty) jar = candidate;
         if ((jar['STOKEN'] ?? '').isNotEmpty) break;
-        if (attempt == 2) {
-          unawaited(_web.loadRequest(Uri.parse(_sessionUrl)));
+        if (attempt == 2 && jar.isNotEmpty) {
+          unawaited(_web.load(_sessionUrl));
         }
         await Future<void>.delayed(const Duration(milliseconds: 600));
         if (!mounted) return;
       }
-      if ((jar['BDUSS'] ?? '').isEmpty) return;
+      if (jar.isEmpty) {
+        if (showMissing) showFrostedToast(context, '请先在网页完成登录，然后重试');
+        return;
+      }
       final raw = jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
       await _finishLogin(raw);
     } finally {
@@ -137,7 +142,9 @@ class _LoginPageState extends State<LoginPage> {
       actions: [
         if (_mode == 0)
           TextButton(
-            onPressed: _verifying ? null : _tryCaptureFromWebView,
+            onPressed: _verifying
+                ? null
+                : () => _tryCaptureFromWebView(showMissing: true),
             child: const Text('读取登录'),
           ),
       ],
@@ -167,7 +174,7 @@ class _LoginPageState extends State<LoginPage> {
                       children: [
                         if (_progress > 0 && _progress < 100)
                           LinearProgressIndicator(value: _progress / 100.0),
-                        Expanded(child: WebViewWidget(controller: _web)),
+                        Expanded(child: _web.build(context)),
                       ],
                     )
                   : ListView(

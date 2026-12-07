@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -34,7 +34,7 @@ class FeedPage extends StatefulWidget {
   State<FeedPage> createState() => _FeedPageState();
 }
 
-class _FeedPageState extends State<FeedPage> {
+class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   static const _tabs = ['推荐', '关注', '热榜'];
 
   final ScrollController _recScroll = ScrollController();
@@ -46,12 +46,14 @@ class _FeedPageState extends State<FeedPage> {
   int _tab = 0; // 0 = 推荐, 1 = 关注, 2 = 热榜
   bool _exploreMounted = false;
   int _lastFeedRefresh = 0;
+  bool _wentBackground = false;
 
   // 推荐流
   List<TiebaThread> _recThreads = [];
   bool _recLoading = false;
   bool _recLoadingMore = false;
   bool _recLoadedOnce = false;
+  int _recLastRefreshMs = 0;
   String? _recError;
   int _recPage = 1;
 
@@ -70,6 +72,7 @@ class _FeedPageState extends State<FeedPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _settings = context.read<FrostedSettings>();
     _lastDefaultFeedTab = _settings!.defaultFeedTab.clamp(0, 2);
     _tab = _lastDefaultFeedTab;
@@ -92,11 +95,30 @@ class _FeedPageState extends State<FeedPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _settings?.removeListener(_onSettingsChange);
     _chrome?.removeListener(_onChromeChange);
     _recScroll.dispose();
     _concernScroll.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _wentBackground = true;
+      return;
+    }
+    if (state == AppLifecycleState.resumed && _wentBackground) {
+      _wentBackground = false;
+      if (!mounted || !_recLoadedOnce || _recLoading || _recLoadingMore) return;
+      final policy = _settings?.feedAutoRefresh ?? FeedAutoRefresh.off;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (policy.isStale(lastUpdatedMs: _recLastRefreshMs, nowMs: nowMs)) {
+        unawaited(_loadRec(refresh: true, scrollToTopOnSuccess: true));
+      }
+    }
   }
 
   void _onSettingsChange() {
@@ -109,15 +131,23 @@ class _FeedPageState extends State<FeedPage> {
 
   Future<void> _restoreOrLoadRec() async {
     if (_recLoadedOnce) return;
-    final cached = await TabSnapshotCache.instance.readFeedRec(_accountKey);
+    final cached = await TabSnapshotCache.instance.readFeedRecWithMeta(
+      _accountKey,
+    );
     if (!mounted) return;
     if (cached != null) {
       setState(() {
-        _recThreads = cached;
+        _recThreads = cached.items;
+        _recLastRefreshMs = cached.savedAt;
         _recLoading = false;
         _recError = null;
         _recLoadedOnce = true;
       });
+      final policy = _settings?.feedAutoRefresh ?? FeedAutoRefresh.off;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (policy.isStale(lastUpdatedMs: cached.savedAt, nowMs: nowMs)) {
+        unawaited(_loadRec(refresh: true, scrollToTopOnSuccess: true));
+      }
       return;
     }
     await _loadRec(refresh: true);
@@ -171,24 +201,43 @@ class _FeedPageState extends State<FeedPage> {
     unawaited(_refreshCurrentTab());
   }
 
+  bool _recLoadMoreQueued = false;
+  bool _concernLoadMoreQueued = false;
+
   void _onRecScrollNearBottom() {
-    if (!_recScroll.hasClients) return;
+    if (!_recScroll.hasClients || _recLoadMoreQueued) return;
     final max = _recScroll.position.maxScrollExtent;
     if (max <= 0 || _recScroll.offset < max - 360) return;
     if (_tab == 0 && !_recLoading && !_recLoadingMore) {
-      unawaited(_loadRec(refresh: false));
+      _recLoadMoreQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _recLoadMoreQueued = false;
+        if (!mounted || _tab != 0 || _recLoading || _recLoadingMore) return;
+        unawaited(_loadRec(refresh: false));
+      });
     }
   }
 
   void _onConcernScrollNearBottom() {
-    if (!_concernScroll.hasClients) return;
+    if (!_concernScroll.hasClients || _concernLoadMoreQueued) return;
     final max = _concernScroll.position.maxScrollExtent;
     if (max <= 0 || _concernScroll.offset < max - 360) return;
     if (_tab == 1 &&
         _concernHasMore &&
         !_concernLoading &&
         !_concernLoadingMore) {
-      unawaited(_loadConcern(refresh: false));
+      _concernLoadMoreQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _concernLoadMoreQueued = false;
+        if (!mounted ||
+            _tab != 1 ||
+            !_concernHasMore ||
+            _concernLoading ||
+            _concernLoadingMore) {
+          return;
+        }
+        unawaited(_loadConcern(refresh: false));
+      });
     }
   }
 
@@ -220,11 +269,14 @@ class _FeedPageState extends State<FeedPage> {
   /// 横滑切页：和点分段走同一条路，只是多给一次轻震。
   void _swipeToTab(int next) {
     if (next == _tab) return;
-    HapticFeedback.selectionClick();
+    Haptics.selectionClick();
     _switchTab(next);
   }
 
-  Future<void> _loadRec({required bool refresh}) async {
+  Future<void> _loadRec({
+    required bool refresh,
+    bool scrollToTopOnSuccess = false,
+  }) async {
     if (refresh) {
       setState(() {
         _recLoading = _recThreads.isEmpty;
@@ -241,10 +293,12 @@ class _FeedPageState extends State<FeedPage> {
         page: nextPage,
       );
       if (!mounted) return;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
       setState(() {
         if (refresh) {
           _recThreads = list;
           _recPage = 1;
+          _recLastRefreshMs = nowMs;
         } else {
           final seen = _recThreads.map((e) => e.effectiveId).toSet();
           _recThreads = [
@@ -258,7 +312,19 @@ class _FeedPageState extends State<FeedPage> {
         _recLoadingMore = false;
         _recLoadedOnce = true;
       });
-      unawaited(TabSnapshotCache.instance.saveFeedRec(_accountKey, _recThreads));
+      if (refresh &&
+          scrollToTopOnSuccess &&
+          _recScroll.hasClients &&
+          _recScroll.offset > 0) {
+        _recScroll.jumpTo(0);
+      }
+      unawaited(
+        TabSnapshotCache.instance.saveFeedRec(
+          _accountKey,
+          _recThreads,
+          savedAtMs: _recLastRefreshMs > 0 ? _recLastRefreshMs : nowMs,
+        ),
+      );
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
@@ -369,7 +435,7 @@ class _FeedPageState extends State<FeedPage> {
   @override
   Widget build(BuildContext context) {
     final chrome = context.read<ChromeController>();
-    final store = context.watch<FrostedStore>();
+    final isLoggedIn = context.select<FrostedStore, bool>((s) => s.isLoggedIn);
     final swipeEnabled = context.select<FrostedSettings, bool>(
       (s) => s.swipeSwitchFeed,
     );
@@ -382,11 +448,7 @@ class _FeedPageState extends State<FeedPage> {
           child: FrostedSegmentedControl<int>(
             value: _tab,
             onChanged: _switchTab,
-            segments: const [
-              (0, '推荐'),
-              (1, '关注'),
-              (2, '热榜'),
-            ],
+            segments: const [(0, '推荐'), (1, '关注'), (2, '热榜')],
           ),
         ),
         actions: [
@@ -398,7 +460,7 @@ class _FeedPageState extends State<FeedPage> {
               icon: const GlyphIcon(FrostedGlyphs.search, size: 20),
             ),
           ),
-          if (store.isLoggedIn)
+          if (isLoggedIn)
             PressScale(
               scale: 0.92,
               child: IconButton(
@@ -420,7 +482,7 @@ class _FeedPageState extends State<FeedPage> {
       body: ChromeScrollListener(
         onHiddenChanged: chrome.setHidden,
         enabled: context.select<FrostedSettings, bool>(
-          (s) => s.autoHideBars,
+          (s) => s.topBarHidesOnScroll,
         ),
         child: FrostedRefresh(
           topInset: pageTopInset(context),
@@ -434,7 +496,7 @@ class _FeedPageState extends State<FeedPage> {
               index: _tab,
               children: [
                 _buildRecTab(context),
-                _buildConcernTab(context, store),
+                _buildConcernTab(context, isLoggedIn),
                 _exploreMounted
                     ? ExploreView(key: _exploreKey)
                     : const SizedBox.shrink(),
@@ -480,6 +542,7 @@ class _FeedPageState extends State<FeedPage> {
     }
     return ListView.separated(
       controller: _recScroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       padding: EdgeInsets.fromLTRB(14, top + 8, 14, bottom),
       itemCount: _recThreads.length + (_recLoadingMore ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
@@ -533,11 +596,11 @@ class _FeedPageState extends State<FeedPage> {
     );
   }
 
-  Widget _buildConcernTab(BuildContext context, FrostedStore store) {
+  Widget _buildConcernTab(BuildContext context, bool isLoggedIn) {
     final top = pageTopInset(context);
     final bottom = pageBottomInset(context);
 
-    if (!store.isLoggedIn) {
+    if (!isLoggedIn) {
       return FrostedEmpty(
         title: '登录后查看关注动态',
         message: '这里将展示你关注的贴吧和吧友的最新动态',
@@ -578,6 +641,7 @@ class _FeedPageState extends State<FeedPage> {
     }
     return ListView.separated(
       controller: _concernScroll,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       padding: EdgeInsets.fromLTRB(14, top + 8, 14, bottom),
       itemCount: _concernThreads.length + (_concernLoadingMore ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
