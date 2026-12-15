@@ -32,6 +32,18 @@ void main() {
       expect(quantizeImageCacheWidth(2400), 1440);
     });
 
+    test('very tall thumbnails respect the pixel budget below 240 px', () {
+      for (final requestedWidth in [160, 320]) {
+        final width = safeDecodeTargetWidth(
+          intrinsicWidth: 1000,
+          intrinsicHeight: 200000,
+          requestedWidth: requestedWidth,
+        );
+        expect(width, 141);
+        expect(width! * width * 200, lessThanOrEqualTo(4000000));
+      }
+    });
+
     test(
       'deduplicates concurrent in-flight requests and persists to disk',
       () async {

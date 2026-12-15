@@ -59,7 +59,8 @@ int? safeDecodeTargetWidth({
     final ratio = intrinsicHeight / intrinsicWidth;
     final areaSafeWidth = math.sqrt(maxLongImagePixels / ratio).floor();
     if (areaSafeWidth < target) {
-      target = areaSafeWidth.clamp(240, target);
+      // 缩略图目标宽度可能低于 240；实际像素预算也可能要求更窄。
+      target = math.max(1, areaSafeWidth);
     }
   }
   if (intrinsicWidth <= target) return null;
