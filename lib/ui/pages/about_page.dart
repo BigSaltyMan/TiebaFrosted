@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import '../../data/updater.dart';
 import '../routes.dart';
 import '../widgets/common.dart';
 import '../widgets/glyphs.dart';
@@ -99,15 +100,17 @@ class _AboutPageState extends State<AboutPage> {
           FrostedSettingsGroup(
             children: [
               FrostedListRow(
+                leading: const GlyphIcon(FrostedGlyphs.link, size: 19),
                 title: const Text('当前仓库 TiebaFrosted'),
                 subtitle: const Text('BigSaltyMan/TiebaFrosted · 新版黄豆表情与自动构建'),
                 trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),
                 onPressed: () => openExternalUrl(
                   context,
-                  'https://github.com/BigSaltyMan/TiebaFrosted',
+                  FrostedUpdater.repoUrl,
                 ),
               ),
               FrostedListRow(
+                leading: const GlyphIcon(FrostedGlyphs.link, size: 19),
                 title: const Text('上游工程 TiebaFrosted'),
                 subtitle: const Text('ashshay/TiebaFrosted · GPL-3.0'),
                 trailing: const GlyphIcon(Glyphs.chevronForward, size: 16),

@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 
 import '../../data/settings.dart';
 import '../widgets/common.dart';
-import '../widgets/segmented_capsule.dart';
 
 /// 自定义显示设置页。
 class SettingsCustomPage extends StatelessWidget {
@@ -48,6 +47,26 @@ class SettingsCustomPage extends StatelessWidget {
               ),
             ],
           ),
+          const FrostedSectionTitle('信息流卡片'),
+          FrostedSettingsGroup(
+            children: [
+              FrostedListRow(
+                title: const Text('卡片左上显示吧名'),
+                subtitle: Text(
+                  settings.cardHeaderForumFirst
+                      ? '左上吧名（点进贴吧）· 右上用户名胶囊（点进主页）'
+                      : '左上用户名（点进主页）· 右上吧名胶囊（点进贴吧）',
+                ),
+                trailing: Switch(
+                  value: settings.cardHeaderForumFirst,
+                  onChanged: settings.setCardHeaderForumFirst,
+                ),
+                onPressed: () => settings.setCardHeaderForumFirst(
+                  !settings.cardHeaderForumFirst,
+                ),
+              ),
+            ],
+          ),
           const FrostedSectionTitle('内容精简'),
           FrostedSettingsGroup(
             children: [
@@ -82,34 +101,8 @@ class SettingsCustomPage extends StatelessWidget {
               ),
             ],
           ),
-          const FrostedSectionTitle('评论区样式'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: FrostedCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  FrostedSegmentedControl<CommentStyle>(
-                    value: settings.commentStyle,
-                    onChanged: settings.setCommentStyle,
-                    segments: const [
-                      (CommentStyle.card, '卡片'),
-                      (CommentStyle.merged, '融合'),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    settings.commentStyle == CommentStyle.merged
-                        ? '主楼仍是一张卡片；回复区铺在页面底色上，头像、昵称、正文、时间与发帖所在地一眼看完，楼中楼预览直接展现在楼层下方。'
-                        : '每条楼层独立成卡片，楼中楼预览、点赞与回复按钮都收在卡片里。',
-                    style: AppTextStyle.caption1
-                        .of(context)
-                        .copyWith(color: context.colorScheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          // 「评论区样式」已经提到一级设置（设置 → 界面与外观 → 评论区样式），
+          // 这里不再重复放一份，免得两处各调各的。
         ],
       ),
     );

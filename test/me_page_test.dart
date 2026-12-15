@@ -17,8 +17,12 @@ import 'package:tieba_frosted/data/store.dart';
 import 'package:tieba_frosted/data/tab_cache.dart';
 import 'package:tieba_frosted/ui/chrome.dart';
 import 'package:tieba_frosted/ui/localizations.dart';
+import 'package:tieba_frosted/ui/pages/image_viewer_page.dart';
 import 'package:tieba_frosted/ui/pages/me_page.dart';
 import 'package:tieba_frosted/ui/theme.dart';
+import 'package:tieba_frosted/ui/widgets/glass_panel.dart';
+import 'package:tieba_frosted/ui/widgets/me_aura.dart';
+import 'package:tieba_frosted/ui/widgets/remote_image.dart';
 
 class _EmptyAdapter implements HttpClientAdapter {
   @override
@@ -49,6 +53,7 @@ Future<Widget> _buildHost({
         uid: '1001',
         name: 'alice',
         nameShow: '直格-',
+        portrait: 'tb.1.test',
         bduss: 'BDUSS_TEST',
         stoken: 'ST_TEST',
       ),
@@ -183,6 +188,65 @@ void main() {
       expect(find.text('全部设置'), findsOneWidget);
       final lastItemRect = tester.getRect(find.text('全部设置'));
       expect(lastItemRect.bottom, lessThan(viewportSize.height));
+    });
+
+    testWidgets('资料卡是玻璃面板，顶部光晕从屏幕上沿铺到卡片以下', (tester) async {
+      TabSnapshotCache.instance.configureForTesting(() async => null);
+      const viewportSize = Size(412, 915);
+      const safePadding = EdgeInsets.only(top: 44, bottom: 24);
+      tester.view.physicalSize = viewportSize;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        await _buildHost(
+          loggedIn: true,
+          size: viewportSize,
+          padding: safePadding,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 资料卡换成液态玻璃面板：半透明底 + 边缘镜面高光。
+      expect(find.byType(GlassPanel), findsOneWidget);
+
+      final aura = tester.getRect(find.byType(MeAura));
+      // 光晕必须从屏幕上沿开始（状态栏那一段也要有色），而不是从卡片位置开始。
+      expect(aura.top, lessThanOrEqualTo(0.5));
+      expect(aura.width, closeTo(viewportSize.width, 0.5));
+
+      final card = tester.getRect(find.byType(GlassPanel));
+      expect(aura.bottom, greaterThan(card.bottom));
+
+      // 彩色模糊不往下沉：「账号与设置」那一组已经落在光晕之外。
+      final settingsTitle = tester.getRect(find.text('账号与设置'));
+      expect(aura.bottom, lessThan(settingsTitle.top));
+    });
+
+    testWidgets('点头像打开大图查看器', (tester) async {
+      TabSnapshotCache.instance.configureForTesting(() async => null);
+      const viewportSize = Size(412, 915);
+      const safePadding = EdgeInsets.only(top: 44, bottom: 24);
+      tester.view.physicalSize = viewportSize;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        await _buildHost(
+          loggedIn: true,
+          size: viewportSize,
+          padding: safePadding,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final avatar = find.byType(Avatar);
+      expect(avatar, findsOneWidget);
+      await tester.tap(avatar);
+      await tester.pumpAndSettle();
+
+      // 头像进了现有的图片查看器：可缩放、可保存，和帖内大图同一套。
+      expect(find.byType(ImageViewerPage), findsOneWidget);
     });
 
     testWidgets('游客态在顶栏与底栏之间的可视区域内整体居中', (tester) async {

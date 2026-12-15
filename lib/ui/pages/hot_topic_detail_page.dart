@@ -235,6 +235,16 @@ class _HotTopicDetailPageState extends State<HotTopicDetailPage> {
                                 ),
                                 onForumTap: () =>
                                     openForum(context, t.forumName),
+                                // 卡片右上那颗胶囊装的就是作者（或吧名，取决于
+                                // 「卡片左上显示吧名」），两边都得能点进去。
+                                onAuthorTap: t.author.id > 0
+                                    ? () => openUserProfile(
+                                        context,
+                                        uid: t.author.id,
+                                        portrait: t.author.portrait,
+                                        initialName: t.author.displayName,
+                                      )
+                                    : null,
                                 onImageTap: (images, index) => openImageViewer(
                                   context,
                                   images: images,

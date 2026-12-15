@@ -110,20 +110,37 @@ class _SearchPageState extends State<SearchPage> {
 
     return PrismScaffold(
       bar: FrostedAppBar(
-        leading: const FrostedBackButton(),
-        title: SearchField(
-          controller: _controller,
-          autofocus: _submitted.isEmpty,
-          hintText: inForum ? '搜索 ${widget.forumName}吧 内帖子' : '搜贴吧、帖子、吧友',
-          onChanged: _onChanged,
-          onSubmitted: () => _submit(_controller.text),
+        // 搜索框贴左：把 SearchField 放进 AppBar 的 title 槽位时，它前面还得先让出
+        // leading 的固定宽度（返回键那一列）+ 中间间距，约 80dp 白花花地空着，
+        // 看上去就像搜索框居中、而不是从返回键右边开始。
+        //
+        // 这里不占 leading / actions，返回键、搜索框、搜索按钮自己排一行：
+        // 搜索框因此紧贴返回键，并一路伸展到「搜索」左边。
+        titleSpacing: 0,
+        title: Row(
+          children: [
+            const Padding(
+              padding: EdgeInsetsDirectional.only(start: 4),
+              child: FrostedBackButton(),
+            ),
+            const SizedBox(width: 2),
+            Expanded(
+              child: SearchField(
+                controller: _controller,
+                autofocus: _submitted.isEmpty,
+                hintText: inForum ? '搜索 ${widget.forumName}吧 内帖子' : '搜贴吧、帖子、吧友',
+                onChanged: _onChanged,
+                onSubmitted: () => _submit(_controller.text),
+              ),
+            ),
+            const SizedBox(width: 4),
+            TextButton(
+              onPressed: () => _submit(_controller.text),
+              child: const Text('搜索'),
+            ),
+            const SizedBox(width: 8),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => _submit(_controller.text),
-            child: const Text('搜索'),
-          ),
-        ],
       ),
       body: Padding(
         padding: EdgeInsets.only(top: pageTopInset(context)),

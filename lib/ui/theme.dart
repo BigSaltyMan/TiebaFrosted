@@ -13,14 +13,28 @@ Color? systemMonetDarkSeed;
 Color? systemMonetSeed({required bool dark}) =>
     dark ? systemMonetDarkSeed : systemMonetLightSeed;
 
-const _hueCyclePeriodMs = 36000;
+/// 色相循环的周期与步长：36 秒走完一整圈，每 600ms 走 6°。
+///
+/// 周期是步长的整数倍，一格正好是一圈里的等分点——量化到格之后，同一拍里
+/// 无论 build 多少次拿到的都是同一档颜色，不会「重新算一次时间」就换掉主题
+/// 身份（[ThemeData] 没有 ==，身份一变就等于全树重建 + 一次主题过渡）。
+const hueCyclePeriodMs = 36000;
+const hueCycleStepMs = 600;
+const hueCycleSteps = hueCyclePeriodMs ~/ hueCycleStepMs;
+
+/// 色相循环现在走到第几格（`0 .. hueCycleSteps - 1`）。
+int hueCycleStepAt(DateTime now) =>
+    (now.millisecondsSinceEpoch % hueCyclePeriodMs) ~/ hueCycleStepMs;
+
+/// 色相循环第 [step] 格的强调色。
+int hueCycleArgb(int step, {required bool dark}) {
+  final hue = (step % hueCycleSteps) / hueCycleSteps * 360;
+  return argbFromHsv(hue, dark ? 0.78 : 0.82, dark ? 0.94 : 0.88);
+}
 
 int accentArgbAt(int configured, {required bool dark, DateTime? now}) {
   if (configured == accentHueCycle) {
-    final millis =
-        (now ?? DateTime.now()).millisecondsSinceEpoch % _hueCyclePeriodMs;
-    final hue = millis / _hueCyclePeriodMs * 360;
-    return _hsvToArgb(hue, dark ? 0.78 : 0.82, dark ? 0.94 : 0.88);
+    return hueCycleArgb(hueCycleStepAt(now ?? DateTime.now()), dark: dark);
   }
   if (configured == 0) {
     return (systemMonetSeed(dark: dark) ?? defaultAccent).toARGB32();
@@ -28,11 +42,17 @@ int accentArgbAt(int configured, {required bool dark, DateTime? now}) {
   return configured | 0xFF000000;
 }
 
-int _hsvToArgb(double hue, double saturation, double value) {
+/// HSV → 0xAARRGGBB；[hue] 接受任意实数，会规整到一圈之内。
+///
+/// 调色盘滑杆与色相循环共用这一份实现：两条路径取出来的颜色必须是同一个算法，
+/// 否则「色相循环停在某个角度」和「手动调到同一个角度」会跳出两个色。
+int argbFromHsv(double hue, double saturation, double value) {
+  final s = saturation.clamp(0.0, 1.0);
+  final v = value.clamp(0.0, 1.0);
   final h = ((hue % 360) + 360) % 360;
-  final c = value * saturation;
+  final c = v * s;
   final x = c * (1 - ((h / 60) % 2 - 1).abs());
-  final m = value - c;
+  final m = v - c;
   final (double r, double g, double b) = switch (h ~/ 60) {
     0 => (c, x, 0),
     1 => (x, c, 0),
@@ -41,8 +61,52 @@ int _hsvToArgb(double hue, double saturation, double value) {
     4 => (x, 0, c),
     _ => (c, 0, x),
   };
-  int channel(double v) => ((v + m) * 255).round().clamp(0, 255);
+  int channel(double portion) => ((portion + m) * 255).round().clamp(0, 255);
   return (0xFF << 24) | (channel(r) << 16) | (channel(g) << 8) | channel(b);
+}
+
+/// 0xAARRGGBB → HSV。调色盘拿它把当前强调色回填到三根滑杆上。
+({double hue, double saturation, double value}) hsvFromArgb(int argb) {
+  final r = ((argb >> 16) & 0xFF) / 255;
+  final g = ((argb >> 8) & 0xFF) / 255;
+  final b = (argb & 0xFF) / 255;
+  final max = [r, g, b].reduce((a, b) => a > b ? a : b);
+  final min = [r, g, b].reduce((a, b) => a < b ? a : b);
+  final delta = max - min;
+  final hue = switch (delta) {
+    0 => 0.0,
+    _ when max == r => (60 * ((g - b) / delta)) % 360,
+    _ when max == g => 60 * ((b - r) / delta) + 120,
+    _ => 60 * ((r - g) / delta) + 240,
+  };
+  return (
+    hue: (hue % 360 + 360) % 360,
+    saturation: max == 0 ? 0.0 : delta / max,
+    value: max,
+  );
+}
+
+/// `#RRGGBB` 文本；强调色永远不透明，alpha 不进这一份展示（也进不了输入）。
+String argbToHex(int argb) =>
+    '#${(argb & 0xFFFFFF).toRadixString(16).toUpperCase().padLeft(6, '0')}';
+
+/// 解析用户输入的十六进制颜色：`RRGGBB` / `#RRGGBB` / `#RGB` / `0xRRGGBB`，
+/// 也容忍把 alpha 一起粘进来（`#AARRGGBB`，只取后六位）。
+///
+/// 非法输入返回 null，由调用方决定提示方式。
+int? parseArgbHex(String text) {
+  var raw = text.trim().toUpperCase();
+  if (raw.startsWith('#')) raw = raw.substring(1);
+  if (raw.startsWith('0X')) raw = raw.substring(2);
+  if (!RegExp(r'^[0-9A-F]+$').hasMatch(raw)) return null;
+  raw = switch (raw.length) {
+    3 => '${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}',
+    6 => raw,
+    8 => raw.substring(2),
+    _ => '',
+  };
+  if (raw.isEmpty) return null;
+  return int.parse(raw, radix: 16) | 0xFF000000;
 }
 
 ThemeData frostedTheme({
@@ -112,6 +176,28 @@ String _trim(double value) {
 
 String joinMeta(List<String> parts) =>
     parts.where((part) => part.trim().isNotEmpty).join(' · ');
+
+/// 一层楼的元信息：用户名 · 楼层 · 时间 · IP属地。
+///
+/// 评论区的两种排版（卡片 / 融合）都走这一份：同一层楼在两种样式之间来回切，
+/// 这行字的顺序、内容与时间格式不该跟着变。融合样式曾经自己拼「@ID · 只到天」，
+/// 结果和卡片并排看像两套东西。
+String floorMetaLine({
+  String userName = '',
+  int floor = 0,
+  int time = 0,
+  String ipAddress = '',
+}) => joinMeta([
+  userName,
+  if (floor > 0) '$floor楼',
+  if (time > 0) formatTiebaTime(time),
+  ipAddress,
+]);
+
+/// 楼层元信息的字号：卡片与融合共用，别再各自挑 caption1 / footnote。
+TextStyle floorMetaStyle(BuildContext context) => AppTextStyle.footnote
+    .of(context)
+    .copyWith(color: context.colorScheme.onSurfaceVariant);
 
 String formatTiebaTime(int timestampSec, {DateTime? now}) {
   if (timestampSec <= 0) return '';

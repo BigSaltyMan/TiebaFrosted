@@ -727,6 +727,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
           child: FrostedSegmentedControl<int>(
             value: _tab,
             onChanged: _switchTab,
+            glass: true,
             segments: [..._segments, (_dmTab, dmLabel)],
           ),
         ),
@@ -749,7 +750,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
       body: ChromeScrollListener(
         onHiddenChanged: chrome.setHidden,
         enabled: context.select<FrostedSettings, bool>(
-          (s) => s.topBarHidesOnScroll,
+          (s) => s.chromeHidesOnScroll,
         ),
         child: FrostedRefresh(
           topInset: top,

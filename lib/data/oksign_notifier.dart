@@ -7,6 +7,9 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'im_center.dart';
 import 'notice_center.dart';
+import 'oksign_progress.dart';
+
+export 'oksign_progress.dart';
 
 /// 点击系统通知后的路由载荷。
 class NoticeNotificationPayload {
@@ -230,7 +233,23 @@ class _SystemNotificationBridge {
 
 final _bridge = _SystemNotificationBridge();
 
-/// 「一键签到 / 定时签到」的系统通知栏播报：低优先级渠道、固定 id 原地刷新。
+/// 把一帧签到进度画出去。默认走系统通知；测试里换成记账用的替身。
+typedef OkSignProgressSink =
+    Future<void> Function(
+      OkSignProgress progress, {
+      Color? accent,
+      bool requestPermission,
+    });
+
+/// 「一键签到 / 定时签到」的系统通知栏播报：低优先级渠道、固定 id 原地刷新，
+/// 进行中带进度条。
+///
+/// 进度条怎么画由 [OkSignProgress] 决定（不确定 / 第几个共几个 / 收尾撤掉），
+/// 这里只保证三件事：
+/// - **串行**：签到每签一个吧就回调一次，并发 `show` 会让通知栏的进度条来回跳，
+///   所以所有帧排成一条队，后一帧永远在前一帧之后落地；
+/// - **不回退**：同一轮里 `current` 只增不减，重复帧直接丢掉；
+/// - **收尾一定落地**：`finished` 那帧不走「跳过」逻辑，进度条一定被撤掉。
 ///
 /// Android 用同一 id 反复 show 覆盖；Windows 没有包身份（MSIX）时 `cancel` 不生效、
 /// 反复 show 会让通知堆叠，所以桌面改成「第一次 show 带进度条，之后用
@@ -238,37 +257,94 @@ final _bridge = _SystemNotificationBridge();
 ///
 /// 只在 Android / Windows 上真正发通知；其他平台与测试环境静默降级，调用方不必判断。
 class OkSignNotifier {
+  OkSignNotifier({@visibleForTesting OkSignProgressSink? sink}) : _sink = sink;
+
   static const channelId = 'tieba_frosted_oksign';
   static const _channelName = '一键签到';
   static const _channelDescription = '一键全签与定时签到的进度与结果';
   static const _notificationId = 1089;
   static const _windowsProgressBarId = 'oksign';
 
+  /// 测试用的替身；为 null 时走系统通知。
+  final OkSignProgressSink? _sink;
+
   /// Windows 上是否已经发过那条签到通知（之后只更新进度条）。
   bool _windowsShown = false;
 
-  /// 发一条或原地更新当前进度。[ongoing] 为真时通知不可滑走。
-  /// [progress] 是 0–1 的完成度，桌面用它画进度条；Android 忽略。
-  /// [requestPermission] 在后台无界面任务中应传 false。
-  Future<void> show({
-    required String title,
-    required String text,
+  /// Windows 那条通知现在是「确定进度」还是「转圈」。
+  bool _windowsDeterminate = false;
+
+  /// 串行链：每一帧都挂在上一次画完之后。
+  Future<void> _chain = Future<void>.value();
+
+  /// 这一轮已经画出去的最后一帧，用来判断该不该跳过。
+  OkSignProgress? _shown;
+
+  /// 画一帧进度。多次调用会排队，按调用顺序落地。
+  Future<void> report(
+    OkSignProgress progress, {
     Color? accent,
-    bool ongoing = false,
     bool requestPermission = true,
-    double? progress,
+  }) {
+    final next = _chain.then((_) async {
+      try {
+        await _paint(
+          progress,
+          accent: accent,
+          requestPermission: requestPermission,
+        );
+      } on Object {
+        // 通知失败不该打断签到。
+      }
+    });
+    _chain = next;
+    return next;
+  }
+
+  /// 决定这一帧要不要真的画出去。
+  Future<void> _paint(
+    OkSignProgress progress, {
+    Color? accent,
+    required bool requestPermission,
+  }) async {
+    final shown = _shown;
+    if (progress.finished) {
+      _shown = null;
+    } else if (progress.indeterminate) {
+      // 新一轮（或退回不确定阶段）：进度从这里重新算。
+      _shown = progress;
+    } else {
+      if (shown != null && !shown.indeterminate && !shown.finished) {
+        // 同一轮里只往前走：进度回退和重复帧都不发。
+        if (progress.total == shown.total && progress.current <= shown.current) {
+          return;
+        }
+      }
+      _shown = progress;
+    }
+    await (_sink ?? _postToSystem)(
+      progress,
+      accent: accent,
+      requestPermission: requestPermission,
+    );
+  }
+
+  Future<void> _postToSystem(
+    OkSignProgress progress, {
+    Color? accent,
+    bool requestPermission = true,
   }) async {
     final ok = await _bridge.ensureReady(requestPermission: requestPermission);
     if (!ok) return;
     if (_SystemNotificationBridge.isWindows) {
-      await _showOnWindows(title: title, text: text, progress: progress);
+      await _showOnWindows(progress, accent: accent);
       return;
     }
     try {
       await _bridge.plugin.show(
         id: _notificationId,
-        title: title,
-        body: text,
+        title: progress.title,
+        body: progress.body,
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
@@ -278,18 +354,22 @@ class OkSignNotifier {
             importance: Importance.low,
             priority: Priority.low,
             color: accent,
-            ongoing: ongoing,
-            autoCancel: !ongoing,
+            // 签到途中不可滑走，结束后恢复成普通通知。
+            ongoing: !progress.finished,
+            autoCancel: progress.finished,
             onlyAlertOnce: true,
             playSound: false,
             enableVibration: false,
             channelShowBadge: false,
-            showProgress: progress != null,
-            maxProgress: 100,
-            progress: ((progress ?? 0) * 100).round().clamp(0, 100),
+            // 进度条：有总数就按「第几个 / 共几个」画确定进度（不经百分比取整，
+            // 走得平滑）；还没拿到总数就先画系统自带的不确定滚动条。
+            showProgress: progress.hasBar,
+            maxProgress: progress.maxProgress,
+            progress: progress.progress,
+            indeterminate: progress.indeterminate,
             styleInformation: BigTextStyleInformation(
-              text,
-              contentTitle: title,
+              progress.body,
+              contentTitle: progress.title,
             ),
           ),
         ),
@@ -303,19 +383,46 @@ class OkSignNotifier {
   ///
   /// 未打包 MSIX 时 `cancel` 不生效，所以这里不靠「删旧发新」，而是让同一条通知
   /// 自己刷新——否则一次全签会堆出十几条同名通知。
-  Future<void> _showOnWindows({
-    required String title,
-    required String text,
-    double? progress,
+  Future<void> _showOnWindows(
+    OkSignProgress progress, {
+    Color? accent,
   }) async {
+    // Windows 的进度条没有「撤掉」这一说：`value` 为 null 表示的是「不确定」
+    // （一直转圈），所以收尾只能重发一条不带进度条的通知。
+    if (progress.finished) {
+      _windowsShown = false;
+      _windowsDeterminate = false;
+      try {
+        await _bridge.plugin.show(
+          id: _notificationId,
+          title: progress.title,
+          body: progress.body,
+          notificationDetails: NotificationDetails(
+            windows: WindowsNotificationDetails(
+              // 签到是后台动作，别打断用户。
+              audio: WindowsNotificationAudio.silent(),
+            ),
+          ),
+        );
+      } on Object {
+        // 通知失败不该打断签到。
+      }
+      return;
+    }
+
     final bar = WindowsProgressBar(
       id: _windowsProgressBarId,
-      status: '$title · $text',
-      value: progress,
-      title: title,
+      status: '${progress.title} · ${progress.body}',
+      value: progress.fraction,
+      title: progress.title,
+      // 「3/12」比「25%」更贴合签到这件事（只能在首次发布时带上）。
+      label: progress.countLabel.isEmpty ? null : progress.countLabel,
     );
     try {
-      if (_windowsShown) {
+      // 从「转圈」变成「第几个 / 共几个」时重发一次：进度条的 label 只在创建
+      // 通知时能写进去，正文也会一起刷新成最新的那一吧。
+      final becameDeterminate = progress.determinate && !_windowsDeterminate;
+      if (_windowsShown && !becameDeterminate) {
         final result = await _bridge.windowsImplementation?.updateProgressBar(
           notificationId: _notificationId,
           progressBar: bar,
@@ -324,8 +431,8 @@ class OkSignNotifier {
       }
       await _bridge.plugin.show(
         id: _notificationId,
-        title: title,
-        body: text,
+        title: progress.title,
+        body: progress.body,
         notificationDetails: NotificationDetails(
           windows: WindowsNotificationDetails(
             progressBars: [bar],
@@ -335,12 +442,14 @@ class OkSignNotifier {
         ),
       );
       _windowsShown = true;
+      _windowsDeterminate = progress.determinate;
     } on Object {
       // 通知失败不该打断签到。
     }
   }
 
   Future<void> cancel() async {
+    _shown = null;
     if (!_SystemNotificationBridge.supported) return;
     try {
       await _bridge.plugin.cancel(id: _notificationId);

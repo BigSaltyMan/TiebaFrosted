@@ -154,15 +154,15 @@ class _HomePageState extends State<HomePage> {
             visitedVersion: s.visitedForumsVersion,
           ),
         );
-    final (:forumListSingle, :homeShowHistoryForum, :autoHideBars) = context
+    final (:forumListSingle, :homeShowHistoryForum, :chromeHides) = context
         .select<
           FrostedSettings,
-          ({bool forumListSingle, bool homeShowHistoryForum, bool autoHideBars})
+          ({bool forumListSingle, bool homeShowHistoryForum, bool chromeHides})
         >(
           (s) => (
             forumListSingle: s.forumListSingle,
             homeShowHistoryForum: s.homeShowHistoryForum,
-            autoHideBars: s.topBarHidesOnScroll,
+            chromeHides: s.chromeHidesOnScroll,
           ),
         );
     final store = context.read<FrostedStore>();
@@ -223,7 +223,7 @@ class _HomePageState extends State<HomePage> {
       ),
       body: ChromeScrollListener(
         onHiddenChanged: chrome.setHidden,
-        enabled: autoHideBars,
+        enabled: chromeHides,
         child: FrostedRefresh(
           topInset: pageTopInset(context),
           onRefresh: _loadForums,
@@ -380,6 +380,9 @@ class _HomePageState extends State<HomePage> {
         isSigned: f.isSign,
         isPinned: pinned,
         compact: compact,
+        // 列表模式（单列）走单行版式：吧名与头衔横向排一行；
+        // 双排模式仍是「吧名一行、徽章一行」。
+        horizontal: !compact,
         onTap: () => openForum(context, f.forumName, initialAvatar: f.avatar),
         onLongPress: () => unawaited(showForumActions(f, pinned)),
       );

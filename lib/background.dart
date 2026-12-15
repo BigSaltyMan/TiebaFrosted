@@ -107,22 +107,23 @@ Future<void> _runBackgroundAutoSign({
   final today = autoSignDateKey(DateTime.now());
   if (settings.autoSignLastDate == today) return;
 
-  await okSignNotifier.show(
-    title: '定时自动签到',
-    text: '正在后台自动签到…',
-    ongoing: true,
+  await okSignNotifier.report(
+    OkSignProgress.starting(headline: '定时自动签到'),
     requestPermission: false,
   );
   try {
     final result = await repo.okSignAll(
       onProgress: (current, total, forum, status) {
         unawaited(
-          okSignNotifier.show(
-            title: total > 0 ? '定时自动签到 $current/$total' : '定时自动签到',
-            text: '$forum · $status',
-            ongoing: true,
+          okSignNotifier.report(
+            OkSignProgress.step(
+              headline: '定时自动签到',
+              current: current,
+              total: total,
+              forum: forum,
+              status: status,
+            ),
             requestPermission: false,
-            progress: total > 0 ? current / total : null,
           ),
         );
       },
@@ -132,15 +133,13 @@ Future<void> _runBackgroundAutoSign({
         : '共 ${result.total} 吧：成功 ${result.signed}，'
               '已签跳过 ${result.skipped}，失败 ${result.failed}';
     await settings.recordAutoSignResult(date: today, summary: summary);
-    await okSignNotifier.show(
-      title: '定时签到完成',
-      text: summary,
+    await okSignNotifier.report(
+      OkSignProgress.finished(title: '定时签到完成', body: summary),
       requestPermission: false,
     );
   } on Object catch (e) {
-    await okSignNotifier.show(
-      title: '定时签到失败',
-      text: '$e',
+    await okSignNotifier.report(
+      OkSignProgress.finished(title: '定时签到失败', body: '$e'),
       requestPermission: false,
     );
   }

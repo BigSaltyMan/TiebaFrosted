@@ -811,6 +811,18 @@ class TiebaRepo {
     (_) => api.modifyProfile(nickName: nickName, intro: intro, sex: sex),
   );
 
+  /// 上传新头像，返回服务端回的新头像路径（可能为空串，调用方再拉一次资料确认）。
+  Future<String> uploadPortrait({required File file}) =>
+      _write((_) => api.uploadPortrait(file: file));
+
+  /// 头像改完后把新路径写回当前账号：底栏与「我的」页在资料还没刷新时
+  /// 用的就是这份缓存，不写回会先显示旧头像。
+  Future<void> syncAccountPortrait(String portrait) async {
+    final acc = store.currentAccount;
+    if (acc == null || portrait.isEmpty || acc.portrait == portrait) return;
+    await store.saveAccount(acc.copyWith(portrait: portrait), activate: false);
+  }
+
   // ---- Notifications ----
 
   Future<({List<NotificationItem> items, bool hasMore})> getReplyMe({

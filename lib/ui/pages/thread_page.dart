@@ -137,7 +137,7 @@ class _ThreadPageState extends State<ThreadPage> {
     final pid = widget.initialPostId ?? 0;
     final spid = widget.initialSubPostId ?? 0;
     if (pid <= 0 && spid <= 0) {
-      final page = _sortType == 1 ? await _resolveLastPage() : 1;
+      final page = _isDesc ? await _primeDescStart() : 1;
       if (!mounted) return;
       await _load(page: page, reset: true);
       return;
@@ -327,11 +327,14 @@ class _ThreadPageState extends State<ThreadPage> {
     if (configured >= 0 && configured <= 2) _sortType = configured;
   }
 
-  /// 倒序起步时先问一次总页数，直接落在最后一页。
+  /// 倒序起步 / 刷新：先拉第 1 页拿主楼、帖子信息与总页数，返回末页页码。
   ///
-  /// 先拉第 1 页只为拿 `total_page`（顺带把主楼拿到手），失败就退回第 1 页，
-  /// 至少不会卡住。
-  Future<int> _resolveLastPage() async {
+  /// 倒序是按页码从末页往回翻的（服务端 `sortType` 只反转页内顺序，页码仍按正序
+  /// 编号），而末页那次请求不保证带回主楼——主楼只能从这一页留下来，否则进贴只剩
+  /// 一片评论、连楼主是谁都看不到。第 1 页的楼层本身是最旧的一批，倒序不要它们。
+  ///
+  /// 失败就退回第 1 页，至少不会卡住。
+  Future<int> _primeDescStart() async {
     try {
       final res = await context.read<TiebaRepo>().getThreadPage(
         threadId: widget.threadId,
@@ -341,6 +344,24 @@ class _ThreadPageState extends State<ThreadPage> {
         forumId: _forum.id > 0 ? _forum.id : widget.forumId,
         mark: widget.fromStore,
       );
+      if (!mounted) return 1;
+      setState(() {
+        if (res.thread.effectiveId > 0) _thread = res.thread;
+        if (res.forum.name.isNotEmpty) _forum = res.forum;
+        if (res.tbs.isNotEmpty) _tbs = res.tbs;
+        // 刷新时主楼内容可能已经改了，能拿到新的就换新的。
+        var first = res.firstFloorPost;
+        if (first == null) {
+          for (final post in res.posts) {
+            if (post.floor == 1) {
+              first = post;
+              break;
+            }
+          }
+        }
+        if (first != null) _firstFloor = first;
+        _pageInfo = res.page;
+      });
       final total = res.page.effectiveTotalPage;
       return total > 1 ? total : 1;
     } on Object {
@@ -348,6 +369,21 @@ class _ThreadPageState extends State<ThreadPage> {
     }
   }
 
+  /// 下拉刷新。
+  ///
+  /// 正序 / 热门就是重取第一页；倒序要的是「最新的一批评论」——先问一次总页数
+  /// （顺带刷新主楼），再取末页，并把视口落在这批评论的开头。
+  Future<void> _refresh() async {
+    if (_isDesc) {
+      final last = await _primeDescStart();
+      if (!mounted) return;
+      await _load(page: last, reset: true, scrollToReplies: true);
+      return;
+    }
+    await _load(page: 1, reset: true);
+  }
+
+  /// 把回复区顶到可视区顶部（首次聚焦回复区或切换排序时用）。
   ///
   /// 用 [_repliesKey] 的偏移量而不是估算高度：主楼长短差别很大，估算会飘。
   void _scrollToReplies() {
@@ -793,12 +829,17 @@ class _ThreadPageState extends State<ThreadPage> {
     }
     if (!await ensureLoggedIn(context, reason: '登录后即可回复帖子')) return;
     if (!mounted) return;
+    final preview = quotePost == null
+        ? null
+        : richTextToPlainText(quotePost.content).trim();
     final ok = await openReply(
       context,
       forumId: _effectiveForumId,
       forumName: _effectiveForumName,
       threadId: widget.threadId,
       quotePostId: quotePost?.id,
+      quoteFloor: quotePost?.floor,
+      quotePreview: preview != null && preview.isNotEmpty ? preview : null,
       replyUid: quotePost?.author.id,
       replyUserName: quotePost?.author.displayName,
       tbs: _tbs,
@@ -1151,6 +1192,7 @@ class _ThreadPageState extends State<ThreadPage> {
       :hideReply,
       :autoHideBars,
       :commentStyle,
+      :commentSpacing,
       :showUsername,
       :hideMedia,
     ) = context
@@ -1161,6 +1203,7 @@ class _ThreadPageState extends State<ThreadPage> {
             bool hideReply,
             bool autoHideBars,
             CommentStyle commentStyle,
+            double commentSpacing,
             bool showUsername,
             bool hideMedia,
           })
@@ -1170,6 +1213,7 @@ class _ThreadPageState extends State<ThreadPage> {
             hideReply: s.hideReply,
             autoHideBars: s.topBarHidesOnScroll,
             commentStyle: s.commentStyle,
+            commentSpacing: s.commentSpacing,
             showUsername: s.showBothUsernameAndNickname,
             hideMedia: s.hideMedia,
           ),
@@ -1221,13 +1265,14 @@ class _ThreadPageState extends State<ThreadPage> {
           },
           child: FrostedRefresh(
             topInset: pageTopInset(context),
-            onRefresh: () => _load(page: 1, reset: true),
+            onRefresh: _refresh,
             child: _buildBody(
               context,
               scheme,
               hideReply: hideReply,
               replyEnabled: replyEnabled,
               commentStyle: commentStyle,
+              commentSpacing: commentSpacing,
               showUsername: showUsername,
               hideMedia: hideMedia,
             ),
@@ -1264,6 +1309,7 @@ class _ThreadPageState extends State<ThreadPage> {
     required bool hideReply,
     required bool replyEnabled,
     required CommentStyle commentStyle,
+    required double commentSpacing,
     required bool showUsername,
     required bool hideMedia,
   }) {
@@ -1304,6 +1350,7 @@ class _ThreadPageState extends State<ThreadPage> {
                     // 标题并进主楼正文首行，不再单独占一块。
                     leadingTitle: _thread.displayTitle,
                     commentStyle: commentStyle,
+                    spacing: commentSpacing,
                     showUsername: showUsername,
                     hideMedia: hideMedia,
                     onAuthorTap: _firstFloor!.author.id > 0
@@ -1381,14 +1428,29 @@ class _ThreadPageState extends State<ThreadPage> {
               ),
             )
           else if (_posts.isEmpty && !_loading)
-            const SliverToBoxAdapter(
+            // 主楼已经在了（倒序进贴会先拿到主楼），这时评论那一次请求失败
+            // 不该伪装成「还没有回复」——给一个真能重试的按钮。
+            SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: 14, vertical: 36),
-                child: FrostedEmpty(
-                  title: '还没有回复',
-                  message: '来做第一个评论的吧友吧',
-                  icon: FrostedGlyphs.comment,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 36,
                 ),
+                child: _error != null
+                    ? FrostedEmpty(
+                        title: '加载评论失败',
+                        message: _error!,
+                        icon: FrostedGlyphs.comment,
+                        action: FilledButton(
+                          onPressed: () => unawaited(_refresh()),
+                          child: const Text('重试'),
+                        ),
+                      )
+                    : const FrostedEmpty(
+                        title: '还没有回复',
+                        message: '来做第一个评论的吧友吧',
+                        icon: FrostedGlyphs.comment,
+                      ),
               ),
             )
           else
@@ -1397,8 +1459,10 @@ class _ThreadPageState extends State<ThreadPage> {
               sliver: SliverList.separated(
                 key: _floorListKey,
                 itemCount: _posts.length,
+                // 楼层之间的竖直间隙：卡片是一张张卡面，缝隙窄；融合靠留白分层，
+                // 松一点。基准值再乘上设置里的「行距与留白」。
                 separatorBuilder: (_, _) => SizedBox(
-                  height: commentStyle == CommentStyle.merged ? 18 : 10,
+                  height: floorGapFor(commentStyle, commentSpacing),
                 ),
                 itemBuilder: (context, i) {
                   final post = _posts[i];
@@ -1407,6 +1471,7 @@ class _ThreadPageState extends State<ThreadPage> {
                     post: post,
                     lzUserId: _lzUserId,
                     commentStyle: commentStyle,
+                    spacing: commentSpacing,
                     showUsername: showUsername,
                     hideMedia: hideMedia,
                     onAuthorTap: post.author.id > 0
@@ -1537,21 +1602,24 @@ class _BottomReplyBar extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: _replyBoxMaxWidth),
             child: SizedBox(
               width: double.infinity,
-              child: FrostedTapSurface(
-                onPressed: onReplyTap,
-                pill: true,
-                fill: SurfaceLevel.card.colorOf(scheme),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
-                  ),
-                  child: Text(
-                    '说点什么...',
-                    textAlign: TextAlign.center,
-                    style: AppTextStyle.subheadline
-                        .of(context)
-                        .copyWith(color: scheme.onSurfaceVariant),
+              child: PressScale(
+                scale: 0.98,
+                child: FrostedTapSurface(
+                  onPressed: onReplyTap,
+                  pill: true,
+                  fill: SurfaceLevel.card.colorOf(scheme),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    child: Text(
+                      '说点什么...',
+                      textAlign: TextAlign.center,
+                      style: AppTextStyle.subheadline
+                          .of(context)
+                          .copyWith(color: scheme.onSurfaceVariant),
+                    ),
                   ),
                 ),
               ),
@@ -1692,17 +1760,20 @@ class _SpeakButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
-    return FrostedTapSurface(
-      onPressed: onPressed,
-      pill: true,
-      fill: scheme.primary.withValues(alpha: 0.14),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Text(
-          '发言',
-          style: AppTextStyle.subheadline
-              .of(context)
-              .copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
+    return PressScale(
+      scale: 0.94,
+      child: FrostedTapSurface(
+        onPressed: onPressed,
+        pill: true,
+        fill: scheme.primary.withValues(alpha: 0.14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Text(
+            '发言',
+            style: AppTextStyle.subheadline
+                .of(context)
+                .copyWith(color: scheme.primary, fontWeight: FontWeight.w600),
+          ),
         ),
       ),
     );
@@ -1780,7 +1851,7 @@ class _PollCardState extends State<_PollCard> {
                               }
                             });
                           },
-                    radius: AppCorner.sm,
+                    radius: context.corner(AppCorner.sm),
                     fill: chosen
                         ? scheme.primary.withValues(alpha: 0.16)
                         : innerContext.surfaceLevel.next.colorOf(scheme),

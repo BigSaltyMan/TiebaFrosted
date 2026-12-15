@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -39,10 +41,26 @@ class _SettingsOkSignPageState extends State<SettingsOkSignPage> {
       _currentStatus = '正在获取关注贴吧列表...';
       _logs.clear();
     });
+    final accent = context.colorScheme.primary;
+    final repo = context.read<TiebaRepo>();
+    // 和顶栏那个快捷入口共用同一条系统通知：页内进度条 + 通知栏进度条一起走，
+    // 用户退到后台也能看到签到进行到第几个吧。
+    await okSignNotifier.report(OkSignProgress.starting(), accent: accent);
 
     try {
-      final result = await context.read<TiebaRepo>().okSignAll(
+      final result = await repo.okSignAll(
         onProgress: (cur, total, forum, status) {
+          unawaited(
+            okSignNotifier.report(
+              OkSignProgress.step(
+                current: cur,
+                total: total,
+                forum: forum,
+                status: status,
+              ),
+              accent: accent,
+            ),
+          );
           if (!mounted) return;
           setState(() {
             _current = cur;
@@ -55,9 +73,18 @@ class _SettingsOkSignPageState extends State<SettingsOkSignPage> {
           });
         },
       );
-      if (!mounted) return;
+      // 收尾那一帧和界面无关：页面已经关掉也要把进度条撤掉，
+      // 否则通知栏会一直留一条「签到中」。
       final summary =
           '签到完成：共 ${result.total} 吧，本次成功 ${result.signed}，已签跳过 ${result.skipped}，失败 ${result.failed}';
+      await okSignNotifier.report(
+        OkSignProgress.finished(
+          title: result.total == 0 ? '一键签到' : '签到完成',
+          body: summary,
+        ),
+        accent: accent,
+      );
+      if (!mounted) return;
       setState(() {
         _running = false;
         _currentStatus = summary;
@@ -66,12 +93,17 @@ class _SettingsOkSignPageState extends State<SettingsOkSignPage> {
       // 首页的关注列表要重拉一次，等级徽章才会转成「已签」的灰底对勾。
       context.read<ChromeController>().requestHomeRefresh();
     } on Object catch (e) {
+      final message = cleanError(e);
+      await okSignNotifier.report(
+        OkSignProgress.finished(title: '签到失败', body: message),
+        accent: accent,
+      );
       if (!mounted) return;
       setState(() {
         _running = false;
-        _currentStatus = '出错：${cleanError(e)}';
+        _currentStatus = '出错：$message';
       });
-      showFrostedToast(context, cleanError(e), level: BannerLevel.error);
+      showFrostedToast(context, message, level: BannerLevel.error);
     }
   }
 

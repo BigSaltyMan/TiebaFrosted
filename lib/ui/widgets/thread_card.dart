@@ -96,6 +96,7 @@ class ThreadCard extends StatelessWidget {
       :showBothUsernameAndNickname,
       :showSingleLineTitle,
       :hideMedia,
+      :forumFirstOnHeader,
     ) = context
         .select<
           FrostedSettings,
@@ -104,6 +105,7 @@ class ThreadCard extends StatelessWidget {
             bool showBothUsernameAndNickname,
             bool showSingleLineTitle,
             bool hideMedia,
+            bool forumFirstOnHeader,
           })
         >(
           (s) => (
@@ -111,14 +113,23 @@ class ThreadCard extends StatelessWidget {
             showBothUsernameAndNickname: s.showBothUsernameAndNickname,
             showSingleLineTitle: s.showSingleLineTitle,
             hideMedia: s.hideMedia,
+            forumFirstOnHeader: s.cardHeaderForumFirst,
           ),
         );
+    // 头部两种排法：默认「左上头像 + 昵称 + 时间，右上吧名胶囊」，开关打开后
+    // 换成「左上吧名 + 时间，右上用户名胶囊」。两种排法里，左边那块永远进左边
+    // 那个名字的页面，右上胶囊永远进胶囊里那个名字的页面。
+    //
+    // 吧页（[showForumBadge] 为 false）不跟着翻：那一页里吧名本来就不必再写一遍。
+    final forumFirst =
+        forumFirstOnHeader && showForumBadge && thread.forumName.isNotEmpty;
     final abstractText = thread.abstractText.trim();
     final showAbs =
         showThreadAbstract && abstractText.isNotEmpty && abstractText != title;
     final metaParts = <String>[
-      // 昵称占标题行，用户名以 @ 形式排在时间前面。
-      if (showBothUsernameAndNickname) thread.author.atUserName,
+      // 昵称占标题行，用户名以 @ 形式排在时间前面。吧名占位时昵称搬去了右上
+      // 胶囊，这一行只剩时间与发帖地。
+      if (showBothUsernameAndNickname && !forumFirst) thread.author.atUserName,
       if (thread.createTime > 0)
         formatTiebaTime(thread.createTime)
       else if (thread.lastTimeInt > 0)
@@ -127,6 +138,7 @@ class ThreadCard extends StatelessWidget {
         thread.lastTimeStr,
       if (thread.author.ipAddress.isNotEmpty) thread.author.ipAddress,
     ];
+    final metaLine = joinMeta(metaParts);
 
     return Semantics(
       button: true,
@@ -146,13 +158,20 @@ class ThreadCard extends StatelessWidget {
             Row(
               children: [
                 GestureDetector(
-                  onTap: onAuthorTap,
-                  child: Avatar(url: thread.author.portrait, size: 32),
+                  onTap: forumFirst ? onForumTap : onAuthorTap,
+                  child: forumFirst
+                      ? _CardTitleMark(
+                          label: thread.forumName,
+                          avatarUrl: thread.forumAvatar,
+                          size: 32,
+                        )
+                      : Avatar(url: thread.author.portrait, size: 32),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: GestureDetector(
-                    onTap: onAuthorTap,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: forumFirst ? onForumTap : onAuthorTap,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -160,26 +179,31 @@ class ThreadCard extends StatelessWidget {
                           children: [
                             Flexible(
                               child: Text(
-                                thread.author.displayName,
+                                forumFirst
+                                    ? '${thread.forumName}吧'
+                                    : thread.author.displayName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: context
                                     .tuneText(
                                       AppTextStyle.subheadline,
-                                      FontCategory.author,
+                                      forumFirst
+                                          ? FontCategory.title
+                                          : FontCategory.author,
+                                      emphasized: forumFirst,
                                     )
                                     .copyWith(color: scheme.onSurface),
                               ),
                             ),
-                            if (thread.author.levelId > 0) ...[
+                            if (!forumFirst && thread.author.levelId > 0) ...[
                               const SizedBox(width: 6),
                               FrostedTag(label: 'Lv.${thread.author.levelId}'),
                             ],
                           ],
                         ),
-                        if (metaParts.isNotEmpty)
+                        if (metaLine.isNotEmpty)
                           Text(
-                            joinMeta(metaParts),
+                            metaLine,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: AppTextStyle.caption1
@@ -190,31 +214,31 @@ class ThreadCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (showForumBadge && thread.forumName.isNotEmpty)
-                  FrostedTapSurface(
-                    onPressed: onForumTap,
-                    pill: true,
-                    // 卡片本身已经是 next 层级，用同色填充等于看不见；
-                    // 这里给它一层更亮的胶囊底，明确是「进吧」按钮。
-                    fill: scheme.surfaceContainerHigh,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      child: Text(
-                        '${thread.forumName}吧',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.caption1
-                            .of(context)
-                            .copyWith(
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                    ),
+                if (forumFirst) ...[
+                  const SizedBox(width: 8),
+                  _HeaderCapsule(
+                    key: const ValueKey('thread-card-user-pill'),
+                    onPressed: onAuthorTap,
+                    avatarUrl: thread.author.portrait,
+                    label: thread.author.displayName,
+                    serviceTag: thread.author.levelId > 0
+                        ? 'Lv.${thread.author.levelId}'
+                        : null,
+                    // 昵称搬进胶囊之后，「同时显示用户名与昵称」把 @ID 也带在这里，
+                    // 免得开了开关反而看不到用户名。
+                    detail: showBothUsernameAndNickname
+                        ? thread.author.atUserName
+                        : null,
                   ),
+                ] else if (showForumBadge && thread.forumName.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  _HeaderCapsule(
+                    key: const ValueKey('thread-card-forum-pill'),
+                    onPressed: onForumTap,
+                    label: '${thread.forumName}吧',
+                    emphasized: true,
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 10),
@@ -262,7 +286,7 @@ class ThreadCard extends StatelessWidget {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: mediaMaxWidth),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(AppCorner.md),
+                  borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
                   child: AspectRatio(
                     aspectRatio: 16 / 9,
                     child: Stack(
@@ -346,8 +370,129 @@ class ThreadCard extends StatelessWidget {
   }
 }
 
-class _ActionPill extends StatelessWidget {
-  const _ActionPill({
+/// 卡片左上那颗圆形标记：能拿到吧头像就画头像，拿不到就用吧名首字兜底。
+///
+/// 这一侧代表的是「吧」而不是「人」，所以不用 [Avatar] 的那个人形占位图，
+/// 否则一排「吧名 + 人形图标」看着像在说这是某个人发的。
+class _CardTitleMark extends StatelessWidget {
+  const _CardTitleMark({
+    required this.label,
+    required this.avatarUrl,
+    this.size = 32,
+  });
+
+  final String label;
+  final String avatarUrl;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    if (avatarUrl.trim().isNotEmpty) return Avatar(url: avatarUrl, size: size);
+    final scheme = context.colorScheme;
+    final initial = label.isEmpty ? '吧' : String.fromCharCode(label.runes.first);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: ShapeDecoration(
+        color: scheme.primary.withValues(alpha: 0.14),
+        shape: AppShape.full,
+      ),
+      child: Text(
+        initial,
+        maxLines: 1,
+        style: AppTextStyle.subheadline
+            .of(context, emphasized: true)
+            .copyWith(color: scheme.primary),
+      ),
+    );
+  }
+}
+
+/// 卡片右上那颗胶囊：装吧名，或者装用户名。
+///
+/// 两种排法共用同一副外观（比卡片亮一层的胶囊底 + 粗体名字），只换里面是谁；
+/// 名字过长时整颗胶囊收在 [maxWidth] 以内并省略，不把左边那块挤没。
+class _HeaderCapsule extends StatelessWidget {
+  const _HeaderCapsule({
+    super.key,
+    required this.label,
+    this.onPressed,
+    this.avatarUrl,
+    this.detail,
+    this.serviceTag,
+    this.emphasized = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+
+  /// 给了头像就画在名字前面（用户名胶囊用作者头像）。
+  final String? avatarUrl;
+
+  /// 名字后面的浅色补充，例如「同时显示用户名与昵称」打开时的 `@用户名`。
+  final String? detail;
+
+  /// 名字后面的一颗小徽章，例如 `Lv.6`。
+  final String? serviceTag;
+
+  /// 吧名胶囊用主题色，用户名胶囊用正文色：一眼分得清哪颗进吧、哪颗进主页。
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final color = emphasized ? scheme.primary : scheme.onSurface;
+    final leading = avatarUrl == null ? null : Avatar(url: avatarUrl!, size: 18);
+    final detailText = detail;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 190),
+      child: FrostedTapSurface(
+        onPressed: onPressed,
+        pill: true,
+        // 卡片本身已经是 next 层级，用同色填充等于看不见；
+        // 这里给它一层更亮的胶囊底，明确是颗按钮。
+        fill: scheme.surfaceContainerHigh,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(leading == null ? 10 : 5, 4, 10, 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (leading != null) ...[leading, const SizedBox(width: 6)],
+              Flexible(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(text: label),
+                      if (detailText != null && detailText.isNotEmpty)
+                        TextSpan(
+                          text: ' $detailText',
+                          style: AppTextStyle.caption2
+                              .of(context)
+                              .copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: color, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (serviceTag != null) ...[
+                const SizedBox(width: 5),
+                FrostedTag(label: serviceTag!),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionPill extends StatelessWidget {  const _ActionPill({
     required this.tooltip,
     required this.glyph,
     required this.label,

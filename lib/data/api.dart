@@ -1944,6 +1944,49 @@ class TiebaApi {
     );
   }
 
+  /// 上传头像（`/c/c/img/portrait`，与 TiebaLite `imgPortrait` 同一协议）。
+  ///
+  /// 官方这个接口的 multipart 极简：只带 `_client_version` 和图片本体，文件字段
+  /// 名固定 `pic`、文件名固定 `file`，不参与排序签名（TiebaLite 也是这么发的）。
+  /// 身份靠 Cookie 里的 BDUSS，所以这里要把 BDUSS 一起带上，不能只发 `ka=open`。
+  ///
+  /// 返回新头像路径：服务端给了 `data.portrait` 就直接用，没给就返回空串，
+  /// 由调用方重新拉一次资料。
+  Future<String> uploadPortrait({required File file}) async {
+    final cred = credentialProvider();
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) throw const TiebaApiException(-1, '头像图片为空');
+    final bodyBytes = _buildTiebaMultipart(
+      fields: {'_client_version': TiebaClientVersion.v12},
+      signed: false,
+      fileNameField: 'pic',
+      fileBytes: bytes,
+    );
+    final cookie = [
+      'CUID=${device.newCuid}',
+      'ka=open',
+      'TBBRAND=${device.model}',
+      if (device.baiduId.isNotEmpty) 'BAIDUID=${device.baiduId}',
+      if (cred.bduss.isNotEmpty) 'BDUSS=${cred.bduss}',
+    ].join(';');
+    final resp = await _dio.post<String>(
+      '$_officialHost/c/c/img/portrait',
+      data: Stream.fromIterable([bodyBytes]),
+      options: Options(
+        headers: {
+          'User-Agent': 'bdtb for Android ${TiebaClientVersion.v12}',
+          'cookie': cookie,
+          'Content-Type': 'multipart/form-data; boundary=$_boundary',
+          'Content-Length': '${bodyBytes.length}',
+        },
+        responseType: ResponseType.plain,
+      ),
+    );
+    _captureBaiduId(resp.headers['set-cookie']);
+    final json = await _decodeJsonChecked(resp.data);
+    return json.obj('data')?.str('portrait') ?? json.str('portrait');
+  }
+
   // ===========================================================================
   // Helpers
   // ===========================================================================

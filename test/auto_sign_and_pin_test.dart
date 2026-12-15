@@ -11,6 +11,7 @@ import 'package:tieba_frosted/data/cookie_vault.dart';
 import 'package:tieba_frosted/data/local_db.dart';
 import 'package:tieba_frosted/data/media_saver.dart';
 import 'package:tieba_frosted/data/models.dart';
+import 'package:tieba_frosted/data/oksign_notifier.dart';
 import 'package:tieba_frosted/data/repo.dart';
 import 'package:tieba_frosted/data/settings.dart';
 import 'package:tieba_frosted/data/store.dart';
@@ -184,6 +185,44 @@ void main() {
       // 修改时间立刻重新同步原生闹钟。
       await env.settings.setAutoSignTime(7, 30);
       expect(synced.last, (enabled: true, hour: 7, minute: 30));
+    });
+
+    test('定时签到把进度发到通知栏：先转圈，签完撤掉进度条', () async {
+      final env = await _makeEnv(
+        prefsSeed: {
+          'auto_sign': true,
+          'auto_sign_hour': 9,
+          'auto_sign_minute': 0,
+        },
+      );
+      final frames = <OkSignProgress>[];
+      final scheduler = AutoSignScheduler(
+        repo: env.repo,
+        settings: env.settings,
+        store: env.store,
+        notify: true,
+        clock: () => DateTime(2026, 12, 5, 9, 15),
+        notifier: OkSignNotifier(
+          sink: (progress, {accent, requestPermission = true}) async {
+            frames.add(progress);
+          },
+        ),
+        signRunner: () async =>
+            (total: 12, signed: 10, skipped: 2, failed: 0),
+        nativeSync: ({required enabled, required hour, required minute}) async =>
+            true,
+      );
+      addTearDown(scheduler.dispose);
+
+      expect(await scheduler.checkAndRunIfDue(), isTrue);
+
+      // 一条通知从头到尾：开始时是不确定进度条，收尾不带进度条。
+      expect(frames.map((f) => f.title).toList(), ['定时自动签到', '定时签到完成']);
+      expect(frames.first.hasBar, isTrue);
+      expect(frames.first.indeterminate, isTrue);
+      expect(frames.last.hasBar, isFalse);
+      expect(frames.last.finished, isTrue);
+      expect(frames.last.body, contains('成功 10'));
     });
   });
 

@@ -40,12 +40,15 @@ import 'pages/search_thread_page.dart';
 import 'pages/search_user_page.dart';
 import 'pages/settings_account_page.dart';
 import 'pages/settings_block_page.dart';
+import 'pages/settings_comment_page.dart';
 import 'pages/settings_custom_page.dart';
 import 'pages/settings_dock_page.dart';
+import 'pages/settings_dock_style_page.dart';
 import 'pages/settings_font_page.dart';
 import 'pages/settings_habit_page.dart';
 import 'pages/settings_more_page.dart';
 import 'pages/settings_oksign_page.dart';
+import 'pages/settings_palette_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/settings_theme_page.dart';
 import 'pages/subposts_page.dart';
@@ -58,6 +61,8 @@ import 'pages/video_page.dart';
 import 'pages/web_page.dart';
 import 'widgets/common.dart';
 import 'widgets/copy_dialog.dart';
+import 'widgets/frosted_half_sheet.dart';
+import 'widgets/reply_sheet.dart';
 
 Future<void> openForum(
   BuildContext context,
@@ -157,6 +162,8 @@ Future<bool?> openReply(
   required String forumName,
   required int threadId,
   int? quotePostId,
+  int? quoteFloor,
+  String? quotePreview,
   int? subPostId,
   int? replyUid,
   String? replyUserName,
@@ -174,14 +181,15 @@ Future<bool?> openReply(
     forumName: forumName,
   );
   if (warning != WriteWarningChoice.stay || !context.mounted) return null;
-  return pushPage<bool>(
-    context,
-    ReplyPage(
-      mode: ReplyMode.reply,
+  return showFrostedHalfSheet<bool>(
+    context: context,
+    builder: (_) => ReplySheet(
       forumId: forumId,
       forumName: forumName,
       threadId: threadId,
       quotePostId: quotePostId,
+      quoteFloor: quoteFloor,
+      quotePreview: quotePreview,
       subPostId: subPostId,
       replyUid: replyUid,
       replyUserName: replyUserName,
@@ -425,7 +433,14 @@ Future<void> openNoticeCenter(BuildContext context) =>
     pushPage(context, const NoticeCenterPage());
 
 Future<void> openSettingsTheme(BuildContext context) =>
-    pushPage(context, const SettingsThemePage());
+    // 页内有横向拖动的大圆角滑杆，关掉整页侧滑返回，免得和滑杆抢手势。
+    pushPage(context, const SettingsThemePage(), dragBack: false);
+
+/// 自定义调色盘：色相/饱和度/明度滑杆 + 十六进制 + 收藏的一排颜色。
+///
+/// 同样关掉整页侧滑返回：三根滑杆都是横向拖动。
+Future<void> openSettingsPalette(BuildContext context) =>
+    pushPage(context, const SettingsPalettePage(), dragBack: false);
 
 Future<void> openDockGlassSettings(BuildContext context) =>
     pushPage(context, const DockGlassSettingsPage(), dragBack: false);
@@ -448,8 +463,14 @@ Future<void> openSettingsMore(BuildContext context) =>
 Future<void> openSettingsCustom(BuildContext context) =>
     pushPage(context, const SettingsCustomPage());
 
+Future<void> openSettingsComment(BuildContext context) =>
+    pushPage(context, const SettingsCommentPage());
+
 Future<void> openSettingsDock(BuildContext context) =>
     pushPage(context, const SettingsDockPage());
+
+Future<void> openSettingsDockStyle(BuildContext context) =>
+    pushPage(context, const SettingsDockStylePage());
 
 Future<void> openSettingsFont(BuildContext context) =>
     pushPage(context, const SettingsFontPage());
@@ -484,10 +505,20 @@ Future<void> openTiebaUrl(BuildContext context, String rawUrl) {
 Future<void> openExternalUrl(BuildContext context, String url) async {
   final trimmed = url.trim();
   if (trimmed.isEmpty) return;
-  final scheme = Uri.tryParse(trimmed)?.scheme.toLowerCase() ?? '';
-  // 非 http(s) 的（mailto:、tg: 之类）只有系统能处理。
+  final scheme = urlSchemeOf(trimmed);
+  // 非 http(s) 的外部协议（bdnetdisk://、intent://、mailto:、tg: 等）优先交给系统拉起 App；
+  // 若本机未装对应 App 且可还原手机网页（如网盘分享或 intent fallback），自动降级打开网页。
   if (scheme != 'http' && scheme != 'https') {
-    await NativeChannels.openInBrowser(trimmed);
+    if (isBlockedLocalScheme(trimmed)) return;
+    final opened = await NativeChannels.openInBrowser(trimmed);
+    if (opened || !context.mounted) return;
+    final fallback =
+        extractIntentFallbackUrl(trimmed) ?? netdiskWebFallbackUrl(trimmed);
+    if (fallback != null) {
+      await openExternalUrl(context, fallback);
+      return;
+    }
+    showFrostedToast(context, '未安装可打开此链接的应用');
     return;
   }
   if (context.read<FrostedSettings>().useWebView) {
@@ -756,24 +787,22 @@ Future<void> runOneClickOkSign(BuildContext context) async {
   final accent = context.colorScheme.primary;
 
   _okSignRunning = true;
-  await okSignNotifier.show(
-    title: '一键签到',
-    text: '正在获取关注贴吧列表…',
-    accent: accent,
-    ongoing: true,
-  );
+  await okSignNotifier.report(OkSignProgress.starting(), accent: accent);
 
   try {
     final result = await repo.okSignAll(
       onProgress: (current, total, forum, status) {
-        // 回调是同步的，通知更新不必阻塞签到节奏。
+        // 回调是同步的，通知更新不必阻塞签到节奏；notifier 内部会串行落地，
+        // 通知栏上的进度条只会往前走。
         unawaited(
-          okSignNotifier.show(
-            title: total > 0 ? '一键签到 $current/$total' : '一键签到',
-            text: '$forum · $status',
+          okSignNotifier.report(
+            OkSignProgress.step(
+              current: current,
+              total: total,
+              forum: forum,
+              status: status,
+            ),
             accent: accent,
-            ongoing: true,
-            progress: total > 0 ? current / total : null,
           ),
         );
       },
@@ -782,9 +811,11 @@ Future<void> runOneClickOkSign(BuildContext context) async {
         ? '还没有关注任何贴吧'
         : '共 ${result.total} 吧：成功 ${result.signed}，'
               '已签跳过 ${result.skipped}，失败 ${result.failed}';
-    await okSignNotifier.show(
-      title: result.total == 0 ? '一键签到' : '签到完成',
-      text: summary,
+    await okSignNotifier.report(
+      OkSignProgress.finished(
+        title: result.total == 0 ? '一键签到' : '签到完成',
+        body: summary,
+      ),
       accent: accent,
     );
     if (context.mounted) {
@@ -794,7 +825,10 @@ Future<void> runOneClickOkSign(BuildContext context) async {
     }
   } on Object catch (e) {
     final message = cleanError(e);
-    await okSignNotifier.show(title: '签到失败', text: message, accent: accent);
+    await okSignNotifier.report(
+      OkSignProgress.finished(title: '签到失败', body: message),
+      accent: accent,
+    );
     if (context.mounted) {
       showFrostedToast(context, message, level: BannerLevel.error);
     }

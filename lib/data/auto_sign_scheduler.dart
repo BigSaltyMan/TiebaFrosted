@@ -48,6 +48,7 @@ class AutoSignScheduler {
     this.clock,
     this.signRunner,
     this.nativeSync,
+    this.notifier,
     this.notify = true,
   }) {
     _tuning = (
@@ -74,7 +75,12 @@ class AutoSignScheduler {
     required int minute,
   })?
   nativeSync;
+
+  /// 通知器：默认用全局那个；测试里可以换成记账用的替身。
+  final OkSignNotifier? notifier;
   final bool notify;
+
+  OkSignNotifier get _notifier => notifier ?? okSignNotifier;
 
   Timer? _timer;
   bool _booted = false;
@@ -186,11 +192,9 @@ class AutoSignScheduler {
     _running = true;
     final accent = accentProvider?.call();
     if (notify) {
-      await okSignNotifier.show(
-        title: '定时自动签到',
-        text: '正在获取关注贴吧列表…',
+      await _notifier.report(
+        OkSignProgress.starting(headline: '定时自动签到'),
         accent: accent,
-        ongoing: true,
         requestPermission: false,
       );
     }
@@ -201,15 +205,16 @@ class AutoSignScheduler {
               onProgress: notify
                   ? (current, total, forum, status) {
                       unawaited(
-                        okSignNotifier.show(
-                          title: total > 0
-                              ? '定时自动签到 $current/$total'
-                              : '定时自动签到',
-                          text: '$forum · $status',
+                        _notifier.report(
+                          OkSignProgress.step(
+                            headline: '定时自动签到',
+                            current: current,
+                            total: total,
+                            forum: forum,
+                            status: status,
+                          ),
                           accent: accent,
-                          ongoing: true,
                           requestPermission: false,
-                          progress: total > 0 ? current / total : null,
                         ),
                       );
                     }
@@ -225,9 +230,8 @@ class AutoSignScheduler {
         summary: summary,
       );
       if (notify) {
-        await okSignNotifier.show(
-          title: '定时签到完成',
-          text: summary,
+        await _notifier.report(
+          OkSignProgress.finished(title: '定时签到完成', body: summary),
           accent: accent,
           requestPermission: false,
         );
@@ -236,9 +240,8 @@ class AutoSignScheduler {
       return true;
     } on Object catch (e) {
       if (notify) {
-        await okSignNotifier.show(
-          title: '定时签到失败',
-          text: '$e',
+        await _notifier.report(
+          OkSignProgress.finished(title: '定时签到失败', body: '$e'),
           accent: accent,
           requestPermission: false,
         );

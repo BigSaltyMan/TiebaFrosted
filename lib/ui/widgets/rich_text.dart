@@ -462,7 +462,7 @@ class _SingleRichImage extends StatelessWidget {
           // 尺寸按真实宽高比算好了，普通图不会裁；长图靠顶部对齐露出开头。
           fit: size.cropped ? BoxFit.cover : BoxFit.contain,
           alignment: Alignment.topCenter,
-          radius: AppCorner.md,
+          radius: context.corner(AppCorner.md),
         );
         if (!size.cropped) return preview;
         return Stack(
@@ -517,7 +517,7 @@ class _RichVideoBox extends StatelessWidget {
     final child = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: mediaMaxWidth),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppCorner.md),
+        borderRadius: BorderRadius.circular(context.corner(AppCorner.md)),
         child: AspectRatio(
           aspectRatio: aspect,
           child: Stack(
@@ -629,7 +629,7 @@ class TiebaImageGrid extends StatelessWidget {
                     ? 480
                     : _decodeWidthFor(context, size.width, cap: 1536),
                 fit: BoxFit.cover,
-                radius: AppCorner.md,
+                radius: context.corner(AppCorner.md),
               ),
             ),
           );
@@ -664,7 +664,7 @@ class TiebaImageGrid extends StatelessWidget {
                             ? 360
                             : _decodeWidthFor(context, itemW, cap: 1080),
                         fit: BoxFit.cover,
-                        radius: AppCorner.sm + 4,
+                        radius: context.corner(AppCorner.sm + 4),
                       ),
                       if (i == shown.length - 1 && images.length > shown.length)
                         Positioned.fill(
@@ -673,7 +673,7 @@ class TiebaImageGrid extends StatelessWidget {
                             decoration: BoxDecoration(
                               color: const Color(0x66000000),
                               borderRadius: BorderRadius.circular(
-                                AppCorner.sm + 4,
+                                context.corner(AppCorner.sm + 4),
                               ),
                             ),
                             child: Text(

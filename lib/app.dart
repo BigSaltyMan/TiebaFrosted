@@ -17,8 +17,10 @@ import 'data/store.dart';
 import 'data/updater.dart';
 import 'ui/chrome.dart';
 import 'ui/desktop_shortcuts.dart';
+import 'ui/hue_cycle.dart';
 import 'ui/localizations.dart';
 import 'ui/right_click_long_press.dart';
+import 'ui/scroll_activity.dart';
 import 'ui/shell.dart';
 import 'ui/theme.dart';
 
@@ -71,17 +73,28 @@ class TiebaFrostedApp extends StatefulWidget {
 class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
   final Map<String, ThemeData> _themes = {};
 
+  /// 色相循环每一格的 ThemeData：按「明暗 + 配色风格」缓存，配上当时是第几格。
+  ///
+  /// [ThemeData] 没有 ==，每次新建都是新身份，等于全树重建；同一格里只要有一
+  /// 次无关的 build 走到这里，就会白换一次主题、白叠一层过渡。
+  final Map<String, ({int step, ThemeData theme})> _cycleThemes = {};
+
+  /// 根级滚动开关：色相循环在滚动期间不跳拍。
+  final ScrollActivityGate _scrollGate = ScrollActivityGate();
+
   /// 桌面快捷键要能返回上一页，得拿到根 Navigator。
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
-  Timer? _hueTimer;
+  late final HueCycleDriver _hue;
   Color? _monetLight;
   Color? _monetDark;
 
   @override
   void initState() {
     super.initState();
-    widget.settings.addListener(_syncHueTimer);
-    _syncHueTimer();
+    _hue = HueCycleDriver(paused: _huePaused, recover: _scrollGate.reset);
+    _hue.addListener(_onHueTick);
+    widget.settings.addListener(_syncHueCycle);
+    _syncHueCycle();
     unawaited(_loadMonet());
   }
 
@@ -95,6 +108,7 @@ class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
         _monetLight = seeds.light;
         _monetDark = seeds.dark;
         _themes.clear();
+        _cycleThemes.clear();
       });
     } on Object {
       // 非 Android 12+ 设备回退默认贴吧蓝
@@ -103,51 +117,67 @@ class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
 
   @override
   void dispose() {
-    widget.settings.removeListener(_syncHueTimer);
-    _hueTimer?.cancel();
+    widget.settings.removeListener(_syncHueCycle);
+    _hue
+      ..removeListener(_onHueTick)
+      ..dispose();
     super.dispose();
   }
 
-  void _syncHueTimer() {
-    final cycling = widget.settings.accentColor == accentHueCycle;
-    if (cycling && _hueTimer == null) {
-      // 间隔需明显大于 ThemeCrossFade 的 200ms 过渡，避免连续截屏互抢导致闪烁卡顿。
-      _hueTimer = Timer.periodic(const Duration(milliseconds: 600), (_) {
-        if (mounted) setState(() {});
-      });
-    } else if (!cycling && _hueTimer != null) {
-      _hueTimer?.cancel();
-      _hueTimer = null;
+  void _onHueTick() {
+    if (mounted) setState(() {});
+  }
+
+  /// 色相跳步前要确认的两件事：应用在前台，且用户没有在滚动。
+  bool _huePaused() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return true;
+    return _scrollGate.isScrolling;
+  }
+
+  void _syncHueCycle() {
+    if (widget.settings.accentColor == accentHueCycle) {
+      _hue.start();
+    } else {
+      _hue.stop();
     }
   }
 
   ThemeData _themeFor(Brightness brightness) {
     final dark = brightness == Brightness.dark;
     final configured = widget.settings.accentColor;
+    final style = widget.settings.colorStyle;
+    if (configured == accentHueCycle) {
+      return _cycleTheme(brightness, _hue.ticks % hueCycleSteps, style);
+    }
     final monet = dark ? _monetDark : _monetLight;
     final argb = configured == 0 && monet != null
         ? monet.toARGB32()
         : accentArgbAt(configured, dark: dark);
-    final style = widget.settings.colorStyle;
-    if (configured == accentHueCycle) {
-      return frostedTheme(
-        brightness: brightness,
-        accentArgb: argb,
-        style: style,
-      );
-    }
     // 字体缩放由 PrismApp.textScale 独立驱动，不放进 ThemeData 缓存键，
     // 避免拖动字号滑块时触发全屏 ThemeCrossFade 截屏重绘。
     final key = '${brightness.name}-$argb-${style.index}';
     if (_themes.length > 16) _themes.clear();
     return _themes.putIfAbsent(
       key,
-      () => frostedTheme(
-        brightness: brightness,
-        accentArgb: argb,
-        style: style,
-      ),
+      () =>
+          frostedTheme(brightness: brightness, accentArgb: argb, style: style),
     );
+  }
+
+  /// 色相循环的 ThemeData：同一格内永远返回同一个对象。
+  ThemeData _cycleTheme(Brightness brightness, int step, ColorStyle style) {
+    final key = '${brightness.name}-${style.index}';
+    final cached = _cycleThemes[key];
+    if (cached != null && cached.step == step) return cached.theme;
+    final theme = frostedTheme(
+      brightness: brightness,
+      accentArgb: hueCycleArgb(step, dark: brightness == Brightness.dark),
+      style: style,
+    );
+    if (_cycleThemes.length > 8) _cycleThemes.clear();
+    _cycleThemes[key] = (step: step, theme: theme);
+    return theme;
   }
 
   @override
@@ -192,6 +222,9 @@ class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
               ColorStyle colorStyle,
               double fontScale,
               LiquidGlassLevel liquidGlass,
+              TabletLayout tabletLayout,
+              double cornerScale,
+              bool reduceMotion,
             })
           >(
             selector: (_, s) => (
@@ -200,6 +233,12 @@ class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
               colorStyle: s.colorStyle,
               fontScale: s.fontScale,
               liquidGlass: s.liquidGlass,
+              // 屏幕形态变了要整棵树换骨架，所以它得在订阅里。
+              tabletLayout: s.tabletLayout,
+              // 圆角是一个 InheritedWidget，改它时只让读圆角的部件重建。
+              cornerScale: s.cornerScale,
+              // 动效开关要传进 MediaQuery，整棵树按它决定动画时长。
+              reduceMotion: s.reduceMotion,
             ),
             child: const FrostedShell(),
             builder: (context, slice, shell) {
@@ -213,48 +252,81 @@ class _TiebaFrostedAppState extends State<TiebaFrostedApp> {
                 LiquidGlassLevel.standard => LiquidGlassQuality.standard,
                 LiquidGlassLevel.ultra => LiquidGlassQuality.ultra,
               };
-              return PrismApp(
-                title: 'TiebaFrosted',
-                navigatorKey: _navigatorKey,
-                debugShowCheckedModeBanner: false,
-                theme: _themeFor(Brightness.light),
-                darkTheme: _themeFor(Brightness.dark),
-                themeMode: themeMode,
-                textScale: slice.fontScale,
-                minTextScale: 0.85,
-                maxTextScale: 1.3,
-                liquidGlass: liquidGlass,
-                localizationsDelegates: FrostedUiLocalizations.delegates,
-                supportedLocales: const [Locale('zh', 'CN')],
-                locale: const Locale('zh', 'CN'),
-                builder: (context, child) {
-                  final size = MediaQuery.sizeOf(context);
-                  // 桌面窗口拉窄到手机宽度（< 600dp）时按手机口径走：弹窗变全屏
-                  // sheet、顶栏走紧凑版、底栏替代侧栏；拉宽回去自动切回平板口径
-                  // （≥ 720 再打开双栏）。
-                  // 手机 / 平板仍始终是手机口径的弹窗（平板是触屏大屏，不是桌面）。
-                  final mobile = !frostedIsDesktop ||
-                      size.width < tabletMinShortestSide;
-                  final content = ViewScope(
-                    size: size,
-                    isMobile: mobile,
-                    child: child ?? const SizedBox.shrink(),
-                  );
-                  if (frostedIsDesktop) {
-                    // 桌面沿用 PrismApp 外层那套 BaseScrollBehavior：dragDevices
-                    // 含鼠标、Scrollbar.ambient 常显。这里的手机行为（Clamping +
-                    // 关掉 overscroll）会把滚动条一起吃掉。
-                    return DesktopShortcuts(
-                      navigatorKey: _navigatorKey,
-                      child: RightClickLongPress(child: content),
+              return AppCorners(
+                scale: slice.cornerScale,
+                child: PrismApp(
+                  title: 'TiebaFrosted',
+                  navigatorKey: _navigatorKey,
+                  debugShowCheckedModeBanner: false,
+                  theme: _themeFor(Brightness.light),
+                  darkTheme: _themeFor(Brightness.dark),
+                  themeMode: themeMode,
+                  // 色相循环每 600ms 换一次主题：这时不能让主题过渡把上一帧截图
+                  // 叠在新主题上淡出——那层全屏快照正好压在滚动内容上，就是拖影。
+                  // 一次性的换肤（换强调色、切深浅色）仍然走完整过渡。
+                  themeCrossFade: slice.accentColor != accentHueCycle,
+                  textScale: slice.fontScale,
+                  minTextScale: 0.85,
+                  maxTextScale: 1.3,
+                  liquidGlass: liquidGlass,
+                  localizationsDelegates: FrostedUiLocalizations.delegates,
+                  supportedLocales: const [Locale('zh', 'CN')],
+                  locale: const Locale('zh', 'CN'),
+                  builder: (context, child) {
+                    final size = MediaQuery.sizeOf(context);
+                    // 平板模式（设置 → 平板模式）决定这一棵树的**形态**：
+                    // auto 交给尺寸（桌面看宽度、触屏看短边），tablet / phone 直接钉死。
+                    // 弹窗口径（ViewScope.isMobile）只跟桌面有关：触屏设备无论手机还是
+                    // 平板都用手机口径的弹窗，钉成平板的手机也一样，否则同一份布局会在
+                    // 两种设备上长得不一样。
+                    final layout = switch (slice.tabletLayout) {
+                      TabletLayout.auto => AdaptiveLayout.auto,
+                      TabletLayout.tablet => AdaptiveLayout.tablet,
+                      TabletLayout.phone => AdaptiveLayout.phone,
+                    };
+                    final tablet = usesTabletLayoutFor(size, layout: layout);
+                    final mobile = frostedIsDesktop ? !tablet : true;
+                    final reduceMotion =
+                        (MediaQuery.maybeDisableAnimationsOf(context) ??
+                            false) ||
+                        slice.reduceMotion;
+                    // 包在 PrismApp 的 builder 里：Navigator、弹窗、底栏和所有
+                    // 页面都在它下面，MediaQuery.disableAnimations 一改就一起生效。
+                    //
+                    // 外面再套一层滚动汇总：所有页面的 Scrollable 都把通知冒泡到
+                    // 这里，色相循环据此在滑动/惯性期间不跳拍。
+                    final content = ScrollActivityListener(
+                      gate: _scrollGate,
+                      child: MediaQuery(
+                        data: MediaQuery.of(
+                          context,
+                        ).copyWith(disableAnimations: reduceMotion),
+                        child: AdaptiveLayoutScope(
+                          layout: layout,
+                          child: ViewScope(
+                            size: size,
+                            isMobile: mobile,
+                            child: child ?? const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
                     );
-                  }
-                  return ScrollConfiguration(
-                    behavior: const _FrostedScrollBehavior(),
-                    child: content,
-                  );
-                },
-                home: shell,
+                    if (frostedIsDesktop) {
+                      // 桌面沿用 PrismApp 外层那套 BaseScrollBehavior：dragDevices
+                      // 含鼠标、Scrollbar.ambient 常显。这里的手机行为（Clamping +
+                      // 关掉 overscroll）会把滚动条一起吃掉。
+                      return DesktopShortcuts(
+                        navigatorKey: _navigatorKey,
+                        child: RightClickLongPress(child: content),
+                      );
+                    }
+                    return ScrollConfiguration(
+                      behavior: const _FrostedScrollBehavior(),
+                      child: content,
+                    );
+                  },
+                  home: shell,
+                ),
               );
             },
           ),

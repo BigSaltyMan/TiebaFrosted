@@ -52,6 +52,7 @@ class PrismApp extends StatefulWidget {
     this.bannerTopInset = 0,
     this.remoteFocus = false,
     this.floatingKeyboard,
+    this.themeCrossFade = true,
     this.debugShowCheckedModeBanner = true,
   });
 
@@ -84,6 +85,10 @@ class PrismApp extends StatefulWidget {
   final double bannerTopInset;
   final bool remoteFocus;
   final ValueListenable<bool>? floatingKeyboard;
+
+  /// False swaps [theme] / [darkTheme] with no cross-fade; see
+  /// [ThemeCrossFade.enabled]. Pass false while the theme changes on a timer.
+  final bool themeCrossFade;
   final bool debugShowCheckedModeBanner;
 
   @override
@@ -153,6 +158,7 @@ class _PrismAppState extends State<PrismApp> {
         selectionColor: textSelectionColorOf(theme.colorScheme),
         cursorColor: theme.colorScheme.primary,
         child: ThemeCrossFade(
+          enabled: widget.themeCrossFade,
           child: _TextScale(
             scale: widget.textScale,
             min: widget.minTextScale,

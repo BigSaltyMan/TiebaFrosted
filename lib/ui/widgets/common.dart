@@ -216,11 +216,7 @@ class FrostedTapSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shape = pill
-        ? AppShape.full
-        : RoundedSuperellipseBorder(
-            borderRadius: BorderRadius.circular(radius),
-          );
+    final shape = AppShape.all(context.corner(pill ? AppCorner.full : radius));
     Widget inner = PressSurface(
       fill: fill,
       shape: shape,
@@ -387,6 +383,82 @@ class FrostedBlurBar extends StatelessWidget {
   }
 }
 
+/// 顶栏的液态玻璃壳：与底栏共用同一套档位、风格、磨砂与折射。
+///
+/// 关闭液态玻璃、没有 [LiquidGlassHost]，或关掉「顶栏毛玻璃模糊」时，
+/// 退回原来的模糊 / 纯色底：省电模式和低端设备仍有一条清晰可读的顶栏。
+class FrostedGlassBar extends StatelessWidget {
+  const FrostedGlassBar({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final (
+      :liquidGlass,
+      :blurEffects,
+      :dockGlassStyle,
+      :dockFrostAmount,
+      :dockRefractionAmount,
+      :topBarGlassEdge,
+    ) = context
+        .select<
+          FrostedSettings,
+          ({
+            LiquidGlassLevel liquidGlass,
+            bool blurEffects,
+            DockGlassPreset dockGlassStyle,
+            double dockFrostAmount,
+            double dockRefractionAmount,
+            bool topBarGlassEdge,
+          })
+        >(
+          (s) => (
+            liquidGlass: s.liquidGlass,
+            blurEffects: s.blurEffects,
+            dockGlassStyle: s.dockGlassStyle,
+            dockFrostAmount: s.dockFrostAmount,
+            dockRefractionAmount: s.dockRefractionAmount,
+            topBarGlassEdge: s.topBarGlassEdge,
+          ),
+        );
+    final glassHost = LiquidGlassScope.of(context);
+    if (!glassHost || !blurEffects || liquidGlass == LiquidGlassLevel.off) {
+      return FrostedBlurBar(child: child);
+    }
+    final scheme = context.colorScheme;
+    final base = dockGlassStyle == DockGlassPreset.crystal
+        ? LiquidGlassStyle.crystalBar(
+            scheme,
+            frost: dockFrostAmount,
+            refraction: dockRefractionAmount,
+            haze: 0.45,
+            hazeBlur: 12,
+          )
+        : LiquidGlassStyle.pill(scheme);
+    // 顶栏贴着屏幕上沿，默认不要描边：暗色下全宽玻璃的折射/斜面会在下沿
+    // 拉出一条亮线。想看亮边可以在设置里打开。
+    final style = topBarGlassEdge ? base : base.withoutEdge();
+    // 顶栏贴住屏幕上沿，四条边都是直角：它是一条栏，不是卡片。
+    return RepaintBoundary(
+      child: LiquidGlass(
+        style: style,
+        borderRadius: BorderRadius.zero,
+        shadows: [
+          BoxShadow(
+            color: scheme.shadow.withValues(
+              alpha: scheme.brightness == Brightness.dark ? 0.22 : 0.08,
+            ),
+            blurRadius: 18,
+            offset: const Offset(0, 4),
+          ),
+        ],
+        child: child,
+      ),
+    );
+  }
+}
+
 /// 可滑出隐藏的栏壳：完全移出视口后自动 [Offstage]，把内部 [BackdropFilter] /
 /// 液态玻璃从合成树中撤掉，避免隐藏期间仍参与每帧光栅合成。
 class FrostedSlideHidden extends StatefulWidget {
@@ -450,6 +522,7 @@ class FrostedAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.leading,
     this.actions = const [],
     this.titleTextStyle,
+    this.titleSpacing,
     this.toolbarHeight,
     this.centerTitle = false,
     this.hidden = false,
@@ -461,6 +534,11 @@ class FrostedAppBar extends StatelessWidget implements PreferredSizeWidget {
   final Widget? leading;
   final List<Widget> actions;
   final TextStyle? titleTextStyle;
+
+  /// 标题与 leading / actions 之间的间距；不传时用 NavigationToolbar 的默认值
+  /// （16dp）。搜索页那种「返回键 + 搜索框 + 搜索」自己排一行的顶栏要把它压到 0，
+  /// 否则搜索框前面会白白多出十几 dp。
+  final double? titleSpacing;
   final double? toolbarHeight;
   final bool centerTitle;
   final bool hidden;
@@ -489,12 +567,13 @@ class FrostedAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bar = FrostedBlurBar(
+    final bar = FrostedGlassBar(
       child: AppBar(
         leading: leading,
         title: title,
         actions: actions,
         centerTitle: centerTitle,
+        titleSpacing: titleSpacing,
         titleTextStyle: titleTextStyle,
         toolbarHeight: toolbarHeight,
         clipBehavior: Clip.none,
@@ -510,7 +589,12 @@ class FrostedAppBar extends StatelessWidget implements PreferredSizeWidget {
       );
     }
     final isHidden = bindChrome
-        ? context.select<ChromeController, bool>((c) => c.hidden)
+        // 两只栏共用一个滚动状态：这里再按「顶栏自动隐藏」筛一次，
+        // 只开了底栏自动隐藏时顶栏不能跟着收起。
+        ? context.select<ChromeController, bool>((c) => c.hidden) &&
+              context.select<FrostedSettings, bool>(
+                (s) => s.topBarHidesOnScroll,
+              )
         : hidden;
     return _wrapHidden(context, isHidden, bar);
   }
@@ -547,17 +631,23 @@ class _ChromeScrollListenerState extends State<ChromeScrollListener> {
   @override
   void didUpdateWidget(ChromeScrollListener oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 开关一关就立刻把栏放回来，不用等下一次滚动。
+    // 开关一关就把栏放回来，不用等下一次滚动。
+    //
+    // 延到本帧之后再通知：didUpdateWidget 跑在父级 build 里，直接
+    // notifyListeners 会把 Provider 标脏，触发「build 期间 setState」。
     if (oldWidget.enabled && !widget.enabled) {
       _scrollAccum = 0;
-      widget.onHiddenChanged(false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        widget.onHiddenChanged(false);
+      });
     }
   }
 
   bool _onNotification(ScrollNotification notification) {
     if (!widget.enabled) {
+      // 关闭时不再回调：真正把栏放回来的是 didUpdateWidget 那次
+      // （延到帧后），滚动通知里 notify 可能撞上布局阶段。
       _scrollAccum = 0;
-      widget.onHiddenChanged(false);
       return false;
     }
     if (notification.metrics.axis != Axis.vertical) return false;
@@ -740,7 +830,7 @@ class FrostedCard extends StatelessWidget {
               decoration: ShapeDecoration(
                 color: bg,
                 shape: RoundedSuperellipseBorder(
-                  borderRadius: BorderRadius.circular(radius),
+                  borderRadius: BorderRadius.circular(context.corner(radius)),
                 ),
               ),
               child: padded,
@@ -782,7 +872,10 @@ class FrostedTag extends StatelessWidget {
     );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: ShapeDecoration(color: bg, shape: AppShape.xs),
+      decoration: ShapeDecoration(
+        color: bg,
+        shape: AppShape.all(context.corner(AppCorner.xs)),
+      ),
       child: icon == null
           ? text
           : Row(
@@ -906,9 +999,12 @@ class FrostedSectionTitle extends StatelessWidget {
 }
 
 class FrostedSettingsGroup extends StatelessWidget {
-  const FrostedSettingsGroup({super.key, required this.children});
+  const FrostedSettingsGroup({super.key, required this.children, this.fill});
 
   final List<Widget> children;
+
+  /// 分组卡片的底色；不传时跟平台层级走（不透明）。带 alpha 时即为「微透玻璃」。
+  final Color? fill;
 
   @override
   Widget build(BuildContext context) {
@@ -916,6 +1012,7 @@ class FrostedSettingsGroup extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: FrostedCard(
         padding: EdgeInsets.zero,
+        fill: fill,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
