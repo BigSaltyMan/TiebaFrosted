@@ -64,22 +64,23 @@ void main() {
     expect(find.text('性别'), findsOneWidget);
   });
 
-  testWidgets('关于页给出本项目的 GitHub 主页入口', (tester) async {
+  testWidgets('关于页分别提供当前仓库和上游工程入口', (tester) async {
     final settings = await _settings();
     await tester.pumpWidget(_host(settings, const AboutPage()));
     await tester.pumpAndSettle();
 
-    expect(find.text('本项目 GitHub 主页'), findsOneWidget);
-    expect(find.text('源码、Issue 与更新日志'), findsOneWidget);
-    // 入口真的挂上了动作，不是一条静态说明。
-    final row = tester.widget<FrostedListRow>(
-      find.ancestor(
-        of: find.text('本项目 GitHub 主页'),
-        matching: find.byType(FrostedListRow),
-      ),
-    );
-    expect(row.onPressed, isNotNull);
-    // 指向的就是本仓库，不是占位地址。
-    expect(FrostedUpdater.repoUrl, 'https://github.com/ashshay/TiebaFrosted');
+    for (final title in ['当前仓库 TiebaFrosted', '上游工程 TiebaFrosted']) {
+      expect(find.text(title), findsOneWidget);
+      final row = tester.widget<FrostedListRow>(
+        find.ancestor(
+          of: find.text(title),
+          matching: find.byType(FrostedListRow),
+        ),
+      );
+      expect(row.onPressed, isNotNull);
+    }
+    expect(find.textContaining('ashshay/TiebaFrosted'), findsOneWidget);
+    expect(find.textContaining('BigSaltyMan/TiebaFrosted'), findsOneWidget);
+    expect(FrostedUpdater.repoUrl, 'https://github.com/BigSaltyMan/TiebaFrosted');
   });
 }

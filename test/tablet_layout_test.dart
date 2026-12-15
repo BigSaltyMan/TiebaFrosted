@@ -856,9 +856,14 @@ void main() {
       final cardFirst = tester.getRect(find.text('口袋妖怪吧'));
       final cardSecond = tester.getRect(find.text('某科学的超电磁炮吧'));
       expect(cardSecond.top, greaterThan(cardFirst.top + 1));
-      // 名字与头衔在头像右侧的剩余宽度里居中：比较的是各自的**中心**，
-      // 而不是左边缘——两个吧名长度不同，居中后左边缘本来就不同。
-      expect(cardSecond.center.dx, closeTo(cardFirst.center.dx, 1));
+      // 单列模式下吧名左对齐，等级徽章紧跟吧名，两者在同一行。
+      expect(cardSecond.left, closeTo(cardFirst.left, 1));
+      final firstTag = tester.getRect(find.text('Lv.14 岛屿之王'));
+      final secondTag = tester.getRect(find.text('Lv.14 一方通行'));
+      expect(firstTag.left, greaterThan(cardFirst.right));
+      expect(secondTag.left, greaterThan(cardSecond.right));
+      expect(firstTag.center.dy, closeTo(cardFirst.center.dy, 2));
+      expect(secondTag.center.dy, closeTo(cardSecond.center.dy, 2));
 
       await tester.tap(find.byTooltip('切换为网格排列'));
       await tester.pumpAndSettle();
